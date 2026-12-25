@@ -15,49 +15,55 @@ turn = lambda a, b: (b - a + 32768) % 65536 - 32768      # signed angle, + = clo
 near = lambda a, b, t=.15: abs(a - b) < t
 
 e.run(30); s = e.state()
-check("boots in turn mode on the ground", s["magic"] == 0x57495443 and s["mode"] == 0 and s["grounded"]); snap()
+check("boots on the ground", s["magic"] == 0x57495443 and s["grounded"]); snap()
 
-# --- turn mode
-a = e.state(); e.run(40, "UP"); snap(); e.run(6); b = e.state()
-check("turn: up runs forward", b["z"] - a["z"] > 3 and near(a["x"], b["x"]))
-a = e.state(); e.run(20, "RIGHT"); e.run(24); b = e.state()
-check("turn: right turns camera right, no walking", turn(a["yaw"], b["yaw"]) > 3000 and near(a["z"], b["z"]) and near(a["x"], b["x"]))
-a = b; e.run(20, "LEFT"); e.run(24); b = e.state()
-check("turn: left turns camera left", turn(a["yaw"], b["yaw"]) < -3000)
-check("turn: player always faces away from camera", b["yaw"] == b["facing"])
-a = b; e.run(60, "DOWN"); b = e.state()
-info = (a["yaw"], b["yaw"])
-check("turn: down flips the camera once, exactly 180", abs(turn(a["yaw"], b["yaw"])) == 32768 and near(a["z"], b["z"]), info)
-e.run(6); e.tap("DOWN", after=30)
-check("turn: down again flips back", e.state()["yaw"] == a["yaw"])
-a = e.state(); e.run(30, "UP", "RIGHT"); b = e.state()
-moved = ((b["x"] - a["x"]) ** 2 + (b["z"] - a["z"]) ** 2) ** .5
-check("turn: run and turn together", turn(a["yaw"], b["yaw"]) > 3000 and moved > 2, f"moved {moved:.1f}")
+# --- d-pad moves relative to the camera
+MOVES = (("UP", 0, 1, 0), ("RIGHT", 1, 0, 2), ("DOWN", 0, -1, 4), ("LEFT", -1, 0, 6), ("UP RIGHT", 1, 1, 1),
+         ("DOWN RIGHT", 1, -1, 3), ("DOWN LEFT", -1, -1, 5), ("UP LEFT", -1, 1, 7))
+sign = lambda v: (v > .3) - (v < -.3)
+for keys, dx, dz, face in MOVES:
+    a = e.state(); e.run(24, *keys.split()); snap(); e.run(6); b = e.state()
+    check(f"d-pad {keys.lower()}", (sign(b["x"] - a["x"]), sign(b["z"] - a["z"])) == (dx, dz) and b["facing"] >> 13 == face
+          and b["yaw"] == a["yaw"])
 
-# --- jump, shoot, pause
-e.run(10); top = 0
-e.run(14, "B")
-for _ in range(40): e.run(1); top = max(top, e.state()["y"])
-check("B jumps and lands", 1.9 < top < 2.5 and e.state()["grounded"], f"height {top}")
-low = 0; e.run(3, "B")
-for _ in range(40): e.run(1); low = max(low, e.state()["y"])
-check("short press gives a lower jump", .3 < low < top - .4, f"height {low}")
+# --- L and R rotate the camera
+a = e.state(); e.run(30, "R"); snap(); e.run(24); b = e.state()
+check("R rotates the camera right", turn(a["yaw"], b["yaw"]) > 8000 and near(a["x"], b["x"]) and near(a["z"], b["z"]))
+check("standing player keeps her heading", a["facing"] == b["facing"])
+a = b; e.run(30, "L"); e.run(24); b = e.state()
+check("L rotates the camera left", turn(a["yaw"], b["yaw"]) < -8000)
+a = e.state(); e.run(40, "UP", "R"); b = e.state(); e.run(24); c = e.state()
+check("run and rotate together", turn(a["yaw"], b["yaw"]) > 8000 and abs(turn(b["facing"], b["yaw"])) < 200)
+
+# --- L+R flips by exactly 180 degrees
+for name, first in (("same frame", []), ("L 5 frames early", ["L"]), ("R 10 frames early", ["R"])):
+    a = e.state()
+    if first: e.run(5 if first == ["L"] else 10, *first)
+    e.run(60, "L", "R"); e.run(6, "R"); e.run(24); b = e.state()
+    check(f"L+R flips exactly 180, once ({name})", abs(turn(a["yaw"], b["yaw"])) == 32768, (a["yaw"], b["yaw"]))
+a = e.state(); e.run(30, "UP", "L", "R"); e.run(6, "UP"); b = e.state()
+check("holding up through a flip runs the new way", turn(a["yaw"], b["facing"]) in (-32768, 32768))
+e.run(24)
+
+# --- jump height follows how long B is held
+heights = []
+for hold in (1, 4, 8, 12, 16, 24):
+    top = 0; e.run(hold, "B")
+    for _ in range(60): e.run(1); top = max(top, e.state()["y"])
+    heights.append(top)
+check("jump height grows with hold time", all(b > a for a, b in zip(heights, heights[1:-1])) and heights[-1] >= heights[-2]
+      and heights[-1] > 2.5 * heights[0], heights)
+check("lands again", e.state()["grounded"])
+
 e.run(1, "A"); e.run(17); check("A shoots, even on a one-frame tap", e.state()["shots"] == 1); snap()
 e.run(90); check("shot expires", e.state()["shots"] == 0)
-e.tap("START", after=6); a = e.state(); e.run(30, "UP", "B"); b = e.state(); snap()
-check("Start pauses everything", b["paused"] and a["ticks"] == b["ticks"] and a["z"] == b["z"])
+e.tap("START", after=6); a = e.state(); e.run(30, "UP", "B", "R"); b = e.state(); snap()
+check("Start pauses everything", b["paused"] and a["ticks"] == b["ticks"] and a["z"] == b["z"] and a["yaw"] == b["yaw"])
 e.tap("START", after=6); a = e.state(); e.run(10); check("Start resumes", e.state()["ticks"] > a["ticks"] and not e.state()["paused"])
 
-# --- lock mode, from a fresh start so the camera points along +z
-e = Emu(rom); e.run(30); e.tap("L", after=4)
-check("L switches to lock mode", e.state()["mode"] == 1)
-for keys, dx, dz, face in (("UP", 0, 1, 0), ("RIGHT", 1, 0, 2), ("DOWN", 0, -1, 4), ("LEFT", -1, 0, 6), ("UP RIGHT", 1, 1, 1),
-                           ("DOWN RIGHT", 1, -1, 3), ("DOWN LEFT", -1, -1, 5), ("UP LEFT", -1, 1, 7)):
-    a = e.state(); e.run(24, *keys.split()); b = e.state()
-    sign = lambda v: (v > .3) - (v < -.3)
-    check(f"lock: {keys.lower()}", (sign(b["x"] - a["x"]), sign(b["z"] - a["z"])) == (dx, dz) and b["facing"] >> 13 == face
-          and b["yaw"] == a["yaw"])
-    snap()
+e = Emu(rom); e.run(30)       # fresh start: camera points along +z
+a = e.state(); e.run(60, "UP"); b = e.state(); print("      run speed", round((b["z"] - a["z"]) / (b["ticks"] - a["ticks"]) * 60, 1), "units/s")
+e.run(60, "DOWN")
 
 # --- climb the platforms using only the d-pad and B
 def goto(x=None, z=None, jump=False, limit=240):

@@ -2,12 +2,14 @@
 #include "gfx.h"
 
 /* ---- tuning (per 60 Hz tick) ---- */
-#define RUN_SPEED Q(0.10)
+#define RUN_SPEED Q(0.12)
 #define GRAVITY Q(0.0092)
 #define JUMP_SPEED Q(0.205)
+#define RELEASE_GRAVITY 4        /* gravity multiplier while rising with B released */
 #define MAX_FALL Q(0.32)
 #define TURN_SPEED 420            /* 65536 = full turn */
 #define FLIP_TICKS 16
+#define CHORD_TICKS 12           /* L and R this close together count as pressed at once */
 #define COYOTE 6
 #define JUMP_BUFFER 6
 #define SHOT_SPEED Q(0.30)
@@ -17,8 +19,6 @@
 #define HALF U(0.35)
 #define TALL U(1.6)
 #define MAX_SHOTS 4
-
-enum { MODE_TURN, MODE_LOCK };
 
 typedef struct { s32 x, y, z, vx, vz; u16 yaw; u8 life, boom; } Shot;
 
@@ -32,13 +32,14 @@ static struct {
 } pl;
 static Shot shots[MAX_SHOTS];
 static Camera cam;
-static s32 cam_base, turn_vel;
-static u8 mode, paused, flip;
+static s32 cam_base, turn_vel, flip_left;
+static u16 turn_from;             /* camera angle when the current turn began */
+static u8 paused, flip, turn_ticks, chord;
 static u32 tick;
 static Billboard enemies[MAX_BB];
 
 /* Read by tools/playtest.py */
-typedef struct { u32 magic, ticks, frames, mode, paused, grounded; s32 x, y, z; u32 yaw, facing, shots; } Debug;
+typedef struct { u32 magic, ticks, frames, paused, grounded; s32 x, y, z; u32 yaw, facing, shots; } Debug;
 EWRAM_BSS Debug dbg;
 
 static volatile u32 vblanks, keys_seen;   /* keys_seen: held at any VBlank since last read */
@@ -141,33 +142,36 @@ static void update_shots(void) {
 /* ---- one 60 Hz step ---- */
 static void update(u32 held, u32 hit) {
     tick++;
-    if (hit & KEY_L) {
-        mode ^= 1; turn_vel = 0;
-        pl.facing = cam.yaw;                       /* both modes start looking where the camera looks */
+    /* camera: L and R rotate, both together flip it around */
+    int l = !!(held & KEY_L), r = !!(held & KEY_R);
+    if (!l && !r) chord = 0;
+    if (!chord && (held | hit) & KEY_L && (held | hit) & KEY_R) {
+        chord = 1;                                 /* ignore L and R until both are released */
+        s32 drift = turn_ticks && turn_ticks <= CHORD_TICKS ? (s16)(cam.yaw - turn_from) : 0;
+        if (!flip) { flip = FLIP_TICKS; flip_left = 0x8000 - drift; }
+        turn_vel = 0;
     }
-    int up = !!(held & KEY_UP), down = !!(held & KEY_DOWN), left = !!(held & KEY_LEFT), right = !!(held & KEY_RIGHT);
-    s32 dx = 0, dz = 0;
-    pl.moving = 0;
     if (flip) {
-        cam.yaw += 0x8000 / FLIP_TICKS; flip--;
-        if (mode == MODE_TURN) pl.facing = cam.yaw;
-    } else if (mode == MODE_TURN) {
-        s32 want = (right - left) * TURN_SPEED;
+        s32 step = flip_left / flip--;
+        cam.yaw += step; flip_left -= step;
+    } else {
+        s32 want = chord ? 0 : (r - l) * TURN_SPEED;
+        if (!want) turn_ticks = 0;
+        else if (!turn_ticks) { turn_ticks = 1; turn_from = cam.yaw; }
+        else if (turn_ticks < 255) turn_ticks++;
         turn_vel += (want - turn_vel) >> 2;
         if (!want && turn_vel < 8 && turn_vel > -8) turn_vel = 0;
         cam.yaw += turn_vel;
-        if (hit & KEY_DOWN) { flip = FLIP_TICKS; turn_vel = 0; }
-        pl.facing = cam.yaw;
-        pl.moving = up;
-    } else {
-        int mx = right - left, mz = up - down;
-        if (mx || mz) {
-            static const u8 oct[3][3] = { { 5, 4, 3 }, { 6, 0, 2 }, { 7, 0, 1 } };   /* [mz+1][mx+1] */
-            pl.facing = cam.yaw + (oct[mz + 1][mx + 1] << 13);
-            pl.moving = 1;
-        }
     }
-    if (pl.cast && pl.grounded && !pl.moving) turn_vel = 0;
+
+    /* movement is relative to the camera, or to where it will end up during a flip */
+    s32 dx, dz;
+    int mx = !!(held & KEY_RIGHT) - !!(held & KEY_LEFT), mz = !!(held & KEY_UP) - !!(held & KEY_DOWN);
+    pl.moving = mx || mz;
+    if (pl.moving) {
+        static const u8 oct[3][3] = { { 5, 4, 3 }, { 6, 0, 2 }, { 7, 0, 1 } };   /* [mz+1][mx+1] */
+        pl.facing = cam.yaw + (flip ? flip_left : 0) + (oct[mz + 1][mx + 1] << 13);
+    }
     if (pl.moving) {
         dx = (RUN_SPEED >> 4) * isin(pl.facing) >> 10;
         dz = (RUN_SPEED >> 4) * icos(pl.facing) >> 10;
@@ -177,7 +181,7 @@ static void update(u32 held, u32 hit) {
     if (pl.buffer && pl.coyote) { pl.vy = JUMP_SPEED; pl.buffer = pl.coyote = pl.land = 0; pl.grounded = 0; }
     if (pl.buffer) pl.buffer--;
     if (pl.coyote) pl.coyote--;
-    if (pl.vy > Q(0.09) && !(held & KEY_B)) pl.vy = Q(0.09);       /* short press, short hop */
+    if (pl.vy > 0 && !(held & KEY_B)) pl.vy -= GRAVITY * (RELEASE_GRAVITY - 1);   /* let go early, jump lower */
     fall();
     if (pl.land) pl.land--;
 
@@ -206,7 +210,6 @@ static void update(u32 held, u32 hit) {
 static int player_frame(void) {
     static u8 last = 255; static u32 start;
     int state, f, dir = ((u16)(pl.facing - cam.yaw + 0x1000)) >> 13;
-    if (mode == MODE_TURN) dir = turn_vel > 200 ? 1 : turn_vel < -200 ? 7 : 0;   /* back views only */
     if (!pl.grounded && !pl.coyote) state = 2;
     else if (pl.cast) state = 3;
     else if (pl.moving) state = 1;
@@ -215,7 +218,7 @@ static int player_frame(void) {
     if (state != last) { last = state; start = pl.anim; }
     u32 t = pl.anim - start;
     switch (state) {
-    case 1: return SPR_MOVE + dir * 12 + (t * 16 / 60) % 12;
+    case 1: return SPR_MOVE + dir * 12 + (t * 19 / 60) % 12;
     case 2: f = pl.vy > Q(.14) ? 3 : pl.vy > Q(.06) ? 4 : pl.vy > 0 ? 5 : pl.vy > -Q(.06) ? 6 : pl.vy > -Q(.14) ? 7 : 8;
             return SPR_JUMP + dir * 12 + f;
     case 3: f = pl.cast * 18 / 54; return SPR_ATTACK + dir * 10 + (f > 9 ? 9 : f);
@@ -234,12 +237,11 @@ static void put_obj(int i, int x, int y, int w, int h, int shape, int size, int 
 
 static void hud(void) {
     put_obj(0, 0, 0, 64, 32, 1, 3, OBJ_HUD, 0, 0);
-    put_obj(1, 206, 0, 32, 16, 1, 2, mode ? OBJ_LOCK : OBJ_TURN, 0, 0);
-    put_obj(2, paused ? 88 : 240, 64, 64, 32, 1, 3, OBJ_PAUSED, 0, 0);
+    put_obj(1, paused ? 88 : 240, 64, 64, 32, 1, 3, OBJ_PAUSED, 0, 0);
     static const u8 pos[4][2] = { { 12, 4 }, { 85, 0 }, { 140, 6 }, { 214, 1 } };
     for (int i = 0; i < 4; i++) {                  /* clouds sit behind the landscape */
         s32 a = (s16)((pos[i][0] << 8) - cam.yaw);
-        put_obj(3 + i, a > -9000 && a < 9000 ? 88 + a / 52 : 240, pos[i][1], 64, 32, 1, 3,
+        put_obj(2 + i, a > -9000 && a < 9000 ? 88 + a / 52 : 240, pos[i][1], 64, 32, 1, 3,
                 i & 1 ? OBJ_CLOUD1 : OBJ_CLOUD0, 3, 1);
     }
 }
@@ -309,7 +311,7 @@ int main(void) {
             for (int i = 0; i < steps; i++) { update(held, pressed); pressed = 0; }
             draw();
         }
-        dbg.ticks = tick; dbg.mode = mode; dbg.paused = paused; dbg.grounded = pl.grounded;
+        dbg.ticks = tick; dbg.paused = paused; dbg.grounded = pl.grounded;
         dbg.x = pl.x; dbg.y = pl.y; dbg.z = pl.z; dbg.yaw = cam.yaw; dbg.facing = pl.facing;
         dbg.shots = 0;
         for (int i = 0; i < MAX_SHOTS; i++) dbg.shots += shots[i].life != 0;

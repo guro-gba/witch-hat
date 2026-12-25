@@ -9,18 +9,12 @@ This is an early movement demo. Enemies are only scenery for now.
 
 | Button | Action |
 |---|---|
-| L | Switch between turn and lock mode (shown top right) |
-| B | Jump (hold for a higher jump) |
+| D-pad | Run in 8 directions, relative to the camera |
+| L / R | Rotate the camera left / right |
+| L + R | Flip the camera 180° |
+| B | Jump (the longer you hold, the higher she goes) |
 | A | Ranged attack |
 | Start | Pause |
-
-| D-pad | Turn mode | Lock mode |
-|---|---|---|
-| Up | Run forward | Run away from the camera |
-| Left / Right | Turn the camera | Run left / right |
-| Down | Flip the camera 180° | Run toward the camera |
-
-In lock mode the camera keeps its direction, and diagonals work.
 
 ## Build
 
