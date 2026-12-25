@@ -2,7 +2,8 @@
      cooldown: duck behind cover if some is close enough, otherwise strafe side to side
      peek:     walk to where he has a clear line within range
      aim:      stand still for a moment
-     throw:    two knives in quick succession, then the cooldown starts again */
+     throw:    two knives in quick succession, the first at the player and the second at
+               where she is heading, then the cooldown starts again */
 #include "foe.h"
 #include "gfx.h"
 
@@ -14,6 +15,7 @@
 #define KNIVES 2
 #define KNIFE_GAP 20              /* 3 a second */
 #define KNIFE_COOLDOWN 90
+#define PACE 12                   /* ticks per sample when judging how she moves */
 #define KNIFE_DAMAGE 5
 #define KNIFE_SPEED Q(0.22)
 #define KNIFE_LIFE 48             /* 10.5 units, like the default wand */
@@ -32,6 +34,7 @@
 Foe foes[MAX_BB];
 Billboard enemies[MAX_BB];
 static struct { s32 x, y, z, vx, vy, vz; u8 life; } knives[MAX_KNIVES];
+static struct { s16 x, z; } trail[32];             /* where the player was, by tick */
 static u32 clock, seed = 0x2545F491;
 
 static u32 rnd(void) { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; return seed >> 8; }
@@ -48,6 +51,7 @@ static void place(int i) {
 void foes_init(void) {
     for (int i = 0; i < num_spawns; i++) place(i);
     for (int i = 0; i < MAX_KNIVES; i++) knives[i].life = 0;
+    for (int i = 0; i < 32; i++) trail[i].x = trail[i].z = 0;
 }
 
 /* ---- walking ---- */
@@ -152,7 +156,39 @@ static void plan(Foe *f, s32 px, s32 py, s32 pz) {
     if (seen && (!f->best_peek.ok || cost < f->peek_cost)) { f->best_peek = p; f->peek_cost = cost; }
 }
 
-static void throw_knife(const Foe *f, s32 px, s32 py, s32 pz) {
+/* Note how the player is moving: her last PACE ticks, and how much that turned from the PACE before. */
+static void read_player(Foe *f) {
+    int now = clock & 31, mid = (clock - PACE) & 31, old = (clock - 2 * PACE) & 31;
+    s32 ax = trail[mid].x - trail[old].x, az = trail[mid].z - trail[old].z;
+    s32 bx = trail[now].x - trail[mid].x, bz = trail[now].z - trail[mid].z;
+    s32 len = dist(ax, az) * dist(bx, bz) >> 6;
+    f->seen_x = trail[now].x; f->seen_z = trail[now].z;
+    f->move_x = bx; f->move_z = bz;
+    if (len > 0) {
+        f->turn_cos = ((ax * bx + az * bz) << 6) / len;
+        f->turn_sin = ((ax * bz - az * bx) << 6) / len;
+    }
+    if (len == 0 || f->turn_cos < 3400) { f->turn_cos = 4096; f->turn_sin = 0; }   /* a sharp turn is not a curve */
+}
+/* Where she will be some ticks after that if she carries on, curve included. */
+static void foresee(const Foe *f, int ticks, s32 *x, s32 *z) {
+    s32 mx = f->move_x, mz = f->move_z;
+    *x = f->seen_x; *z = f->seen_z;
+    while (ticks > 0) {
+        s32 nx = (mx * f->turn_cos - mz * f->turn_sin) >> 12, nz = (mx * f->turn_sin + mz * f->turn_cos) >> 12;
+        int part = ticks < PACE ? ticks : PACE;
+        mx = nx; mz = nz;
+        *x += mx * part / PACE; *z += mz * part / PACE;
+        ticks -= PACE;
+    }
+}
+
+/* The first knife goes straight at her. The second goes where she was heading when the first
+   was thrown, so any change of direction after that dodges it. */
+static void throw_knife(Foe *f, s32 px, s32 py, s32 pz) {
+    if (f->knives == KNIVES) read_player(f);
+    else for (int i = 0; i < 3; i++)               /* settle on the flight time */
+        foresee(f, KNIFE_GAP + dist(px - (f->x >> 8), pz - (f->z >> 8)) / (KNIFE_SPEED >> 8), &px, &pz);
     for (int i = 0; i < MAX_KNIVES; i++) {
         if (knives[i].life) continue;
         s32 dx = px - (f->x >> 8), dz = pz - (f->z >> 8), dy = py + CHEST - f->floor - HAND;
@@ -247,6 +283,7 @@ static void update_knives(void) {
 
 void foes_update(s32 px, s32 py, s32 pz) {
     clock++;
+    trail[clock & 31].x = px; trail[clock & 31].z = pz;
     for (int i = 0; i < num_spawns; i++) {
         Foe *f = &foes[i];
         Billboard *b = &enemies[i];

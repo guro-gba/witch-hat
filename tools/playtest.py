@@ -244,14 +244,46 @@ def gnome():
     xs = [s["foe_x"] for s in log if s["foe_state"] == STRAFE]
     check("strafes side to side in the open", xs and max(xs) - min(xs) > 1.5, f"{min(xs)}..{max(xs)}"); snap()
 
-    e = Emu(live); e.run(30); e.run(30, "UP"); hurt = 0; volleys = 0   # circle him the whole time
+    e = Emu(live); e.run(30); e.run(30, "UP"); # circle him the whole time
     log = play(1500, lambda t, s: ["SELECT"] if t < 3 else ["LEFT"] if t // 200 % 2 else ["RIGHT"])
-    volleys = sum(p == THROW for p, _ in phases(log)); hits = sum(b["hp"] < a["hp"] for a, b in zip(log, log[1:]))
-    check("constant strafing dodges most knives", volleys >= 5 and hits <= volleys, f"{hits} hits from {volleys * 2} knives")
+    def score(log):
+        return sum(b["hp"] < a["hp"] for a, b in zip(log, log[1:])), sum(p == THROW for p, _ in phases(log))
     slow = [t for p, t in phases(log) if p == PEEK]; check("finds a throwing spot promptly, even while circled", max(slow or [0]) < 150, slow)
     f = (log[-1]["frames"] - log[0]["frames"]) / (log[-1]["ticks"] - log[0]["ticks"]) * 60
     check("frame rate in a fight", f >= 29, f"{f:.0f} fps")
 
+    def duel(turn, volleys=6):
+        """Lure him to open ground, then circle. turn: frames after the first knife to reverse, or None.
+        Returns hits by first and second knives. Reversing after each volley keeps them in the open."""
+        global e
+        e = Emu(live); e.run(30); e.run(30, "UP"); s = e.state()
+        for _ in range(600):                              # walk to the south-east field
+            k = (["RIGHT"] if s["x"] < 14 else []) + (["DOWN"] if s["z"] > -9 else [])
+            if not k: break
+            e.run(1, *k); s = e.state()
+        for _ in range(600):                              # let him catch up, and finish a volley
+            if s["foe_state"] == STRAFE and s["foe_x"] > 5 and s["foe_z"] < 2: break
+            e.run(1); s = e.state()
+        e.run(4, "SELECT"); e.run(50)
+        way, first, hits, n, was = ["RIGHT", "LEFT"], None, [0, 0], 0, e.state()
+        for t in range(2400):
+            e.run(1, way[0]); s = e.state()
+            if s["foe_state"] == THROW and was["foe_state"] != THROW: first = t; n += 1; got = 0
+            if first is not None:
+                if s["hp"] < was["hp"]: hits[got if t - first < 20 or got else (t - first > 38)] += 1; got = 1
+                if t - first == turn: way.reverse()
+                if t - first == 75:
+                    if turn is None: way.reverse()
+                    first = None
+                    if n == volleys: break
+            if s["hp"] <= 10: break                       # before the area restarts
+            was = s
+        return n, hits
+    n, hits = duel(None)
+    check("circling on dodges the first knife but not the second", n >= 5 and hits[0] == 0 and hits[1] >= n - 1, f"{hits} of {n}")
+    for turn in (2, 10, 18):
+        n, hits = duel(turn)
+        check(f"reversing {turn} frames after the first knife dodges the second", n >= 5 and hits[1] == 0, f"{hits} of {n}")
     e = Emu(live); e.run(30); e.run(30, "UP")
     log = play(2600); low = min(s["hp"] for s in log); i = next((i for i, s in enumerate(log) if s["hp"] == 0), None)
     check("losing all health restarts the area", i is not None and log[min(i + 110, len(log) - 1)]["hp"] == 50
