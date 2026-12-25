@@ -4,7 +4,7 @@
 /* ---- tuning (per 60 Hz tick) ---- */
 #define RUN_SPEED Q(0.12)
 #define GRAVITY Q(0.0092)
-#define JUMP_SPEED Q(0.205)
+#define JUMP_SPEED Q(0.178)       /* peak about 1.65 units: clears the short platforms (up to 1.5) only */
 #define RELEASE_GRAVITY 4        /* gravity multiplier while rising with B released */
 #define MAX_FALL Q(0.32)
 #define TURN_SPEED 420            /* 65536 = full turn */
@@ -79,7 +79,8 @@ IWRAM_CODE static void irq(void) {
 }
 
 /* ---- collision ---- */
-static inline s32 lean(const Box *b) { return b->taper >> 1; }
+/* Cliffs collide at their full base so there are no gaps to slip into where two meet. */
+static inline s32 lean(const Box *b) { return b->scenery ? 0 : b->taper >> 1; }
 
 static int overlaps(const Box *b, s32 x, s32 z, s32 half) {
     s32 t = lean(b);

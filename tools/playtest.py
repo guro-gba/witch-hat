@@ -48,11 +48,12 @@ e.run(24)
 # --- jump height follows how long B is held
 heights = []
 for hold in (1, 4, 8, 12, 16, 24):
-    top = 0; e.run(hold, "B")
-    for _ in range(60): e.run(1); top = max(top, e.state()["y"])
+    top = 0
+    for i in range(hold + 60): e.run(1, *(["B"] if i < hold else [])); top = max(top, e.state()["y"])
     heights.append(top)
 check("jump height grows with hold time", all(b > a for a, b in zip(heights, heights[1:-1])) and heights[-1] >= heights[-2]
       and heights[-1] > 2.5 * heights[0], heights)
+check("full jump clears short platforms (1.5) but not tall ones (2.4)", 1.55 < heights[-1] < 1.8, heights[-1])
 check("lands again", e.state()["grounded"])
 
 e.run(1, "A"); e.run(17); check("A shoots, even on a one-frame tap", e.state()["shots"] == 1); snap()
@@ -102,8 +103,24 @@ for name, y, steps in (("first platform", 1.3, [dict(x=6), dict(z=9), dict(z=12,
     s = e.state(); check(f"reach {name}", near(s["y"], y, .02) and s["grounded"], f"at {s['x']}, {s['y']}, {s['z']}"); snap()
 goto(z=20.3); s = e.state(); check("walk off the edge and fall to the ground", s["y"] == 0)
 
-# --- walls hold
-e.run(400, "LEFT", "UP"); s = e.state(); check("cliffs keep the player in", -28 < s["x"] and s["z"] < 29.1 and s["y"] == 0, f"at {s['x']}, {s['z']}")
+e = Emu(rom); e.run(30)
+for name, y, steps in (("left short platform", 1.2, [dict(x=-8, z=7.8), dict(z=10.7, jump=True)]),
+                       ("left tall platform", 2.4, [dict(x=-9, z=12), dict(x=-13, z=12.8, jump=True)])):
+    for st in steps: goto(**st)
+    s = e.state(); check(f"reach {name}", near(s["y"], y, .02) and s["grounded"], f"at {s['x']}, {s['y']}, {s['z']}")
+e = Emu(rom); e.run(30)
+for name, y, steps in (("rear short platform", 1.5, [dict(z=-8.5), dict(x=-3), dict(z=-12, jump=True)]),
+                       ("rear tall platform", 2.8, [dict(x=-2, z=-13.3), dict(x=2.5, z=-14, jump=True)])):
+    for st in steps: goto(**st)
+    s = e.state(); check(f"reach {name}", near(s["y"], y, .02) and s["grounded"], f"at {s['x']}, {s['y']}, {s['z']}")
+e = Emu(rom); e.run(30); goto(x=-1, z=-8.5); goto(x=-1.0 + 1.2); goto(z=-16, limit=200); goto(x=3, jump=True, limit=120)
+check("tall platform cannot be reached from the ground", e.state()["y"] < 2)
+e = Emu(rom); e.run(30)
+
+# --- walls hold, including the seams between cliffs
+for way in ("UP RIGHT", "DOWN RIGHT", "DOWN LEFT", "UP LEFT"):
+    e.run(700, *way.split()); s = e.state(); e.run(200, way.split()[0]); t = e.state()
+    check(f"cliffs hold: {way.lower()}", max(map(abs, (s["x"], s["z"], t["x"], t["z"]))) <= 29.05 and abs(s["x"]) < 28.1 and s["y"] == 0, (s["x"], s["z"]))
 a = e.state(); e.run(120, "DOWN"); b = e.state()
 fps = (b["frames"] - a["frames"]) / (b["ticks"] - a["ticks"]) * 60
 check("frame rate", fps >= 29, f"{fps:.0f} fps")
