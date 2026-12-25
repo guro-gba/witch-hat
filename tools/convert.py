@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""Convert the sprite packs and built-in art to C data. Usage: convert.py PACKS_DIR OUT_DIR"""
+import io, math, os, re, sys, zipfile
+import numpy as np
+from PIL import Image
+from palette import LUNELLE, auto_map, snap
+
+packs, out = sys.argv[1:3]
+os.makedirs(out, exist_ok=True)
+
+def pack(prefix):
+    for f in sorted(os.listdir(packs)) if os.path.isdir(packs) else []:
+        if f.startswith(prefix) and f.endswith(".zip"):
+            return zipfile.ZipFile(os.path.join(packs, f))
+    sys.exit(f"Missing sprite pack '{prefix}*.zip' in {packs}. See assets/packs/README.md")
+
+lun, low = pack("Lunelle"), pack("craftpix-net-459799")
+load = lambda z, n: np.array(Image.open(io.BytesIO(z.read(n))).convert("RGBA"))
+
+# ---- background palette: 1-31 world, 32+ sprites drawn into the framebuffer
+WORLD = [l.split() for l in """GRASS 5cd652
+GRASS_DARK 4cc44a
+GRASS_LIGHT 74e05c
+GRASS_FAR 6cdc6a
+TOP 9cfa50
+LIP 6cc83c
+ROCK_L 'c68c7b
+ROCK_D 7a463e
+ROCK2_L a8705f
+ROCK2_D 62362f
+ROCK_BOT 4a2826
+PATH d8b478
+PATH_DARK c49c62
+SHADOW 2a7a34
+SHADOW_TOP 58a830
+MOUNT_D 08629c
+MOUNT_L 18a4d6""".replace("'", "").split("\n")]
+rgb = lambda h: tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+pal = [(0, 0, 0)] * 256
+for i, (n, h) in enumerate(WORLD):
+    pal[i + 1] = snap(rgb(h))
+
+frames, blob = [], bytearray()
+
+def add(img, cmap, base, ax, ay):
+    """Crop to the opaque area, index the colours and store with an anchor offset."""
+    m = img[..., 3] > 0
+    if not m.any():
+        frames.append((0, 0, 0, 0, 0)); return
+    ys, xs = np.where(m)
+    x0, x1, y0, y1 = xs.min(), xs.max() + 1, ys.min(), ys.max() + 1
+    idx = np.zeros(m.shape, np.uint8)
+    for (y, x) in zip(ys, xs):
+        idx[y, x] = base[cmap[tuple(int(v) for v in img[y, x, :3])]]
+    frames.append((len(blob), x1 - x0, y1 - y0, x0 - ax, y0 - ay))
+    blob.extend(idx[y0:y1, x0:x1].tobytes())
+
+def alloc(start, colours):
+    colours = sorted(set(colours))
+    assert len(colours) <= 15, len(colours)
+    for i, c in enumerate(colours):
+        pal[start + i] = c
+    return {c: start + i for i, c in enumerate(colours)}
+
+defs = []
+DIRS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]     # clockwise, seen from the camera
+lb = alloc(32, LUNELLE.values())
+for a, n in (("idle", 16), ("move", 12), ("jump", 12), ("attack", 10)):
+    defs.append((f"SPR_{a.upper()}", len(frames)))
+    for d in DIRS:
+        for i in range(n):
+            im = load(lun, f"Lunelle/frames/{a}/{d}/{i:02d}.png")
+            ay = 57
+            if a == "jump":     # the pack bakes the lift into the art; the game moves her instead
+                ay = min(57, int(np.where(im[..., 3].any(1))[0].max()) - 1)
+            add(im, LUNELLE, lb, 32, ay)
+
+fxmap = {c: snap(c) for c in (rgb("8452fa"), rgb("ff89bd"), rgb("fff6b0"))}
+fb = alloc(80, fxmap.values())
+defs.append(("SPR_COMET", len(frames)))
+for d in DIRS:
+    for i in range(8):
+        add(load(lun, f"Lunelle/frames/comet_flight/{d}/{i:02d}.png"), fxmap, fb, 48, 48)
+defs.append(("SPR_IMPACT", len(frames)))
+for i in range(12):
+    add(load(lun, f"Lunelle/frames/comet_impact/all/{i:02d}.png"), fxmap, fb, 64, 64)
+
+for name, num, base in (("MUSHROOM", 3, 48), ("GNOME", 44, 64)):
+    im = load(low, f"PNG/Transperent/Icon{num}.png")
+    m = im[..., 3] > 0
+    cmap = auto_map(im[m][:, :3])
+    defs.append((f"SPR_{name}", len(frames)))
+    add(im, cmap, alloc(base, cmap.values()), 16, int(np.where(m.any(1))[0].max()) + 1)
+
+# ---- hardware sprites: HUD, labels, clouds (original art, 4bpp)
+FONT = {"A": "01110 10001 10001 11111 10001 10001 10001", "C": "01111 10000 10000 10000 10000 10000 01111",
+        "D": "11110 10001 10001 10001 10001 10001 11110", "E": "11111 10000 10000 11110 10000 10000 11111",
+        "K": "10001 10010 10100 11000 10100 10010 10001", "L": "10000 10000 10000 10000 10000 10000 11111",
+        "N": "10001 11001 10101 10101 10011 10001 10001", "O": "01110 10001 10001 10001 10001 10001 01110",
+        "P": "11110 10001 10001 11110 10000 10000 10000", "R": "11110 10001 10001 11110 10100 10010 10001",
+        "S": "01111 10000 10000 01110 00001 00001 11110", "T": "11111 00100 00100 00100 00100 00100 00100",
+        "U": "10001 10001 10001 10001 10001 10001 01110"}
+
+def text(s, w, h):
+    a = np.zeros((h, w), np.uint8)
+    x = (w - (len(s) * 6 - 1)) // 2; y0 = (h - 7) // 2
+    for ch in s:
+        for r, row in enumerate(FONT[ch].split()):
+            for c, b in enumerate(row):
+                if b == "1": a[y0 + r, x + c] = 1
+        x += 6
+    p = np.pad(a, 1)
+    near = sum(np.roll(np.roll(p, i, 0), j, 1) for i in (-1, 0, 1) for j in (-1, 0, 1))[1:-1, 1:-1] > 0
+    return np.where(a == 1, 2, np.where(near, 1, 0)).astype(np.uint8)
+
+hud = np.zeros((32, 64), np.uint8)
+for y, c in ((2, 3), (8, 5)):
+    hud[y:y + 7, 2:42] = 1
+    hud[y + 1:y + 6, 3:41] = c; hud[y + 1, 3:41] = c + 1
+hud[8, 2:42] = 1
+
+def cloud(blobs):
+    a = np.zeros((32, 64), np.uint8)
+    for x, y, w, h in blobs: a[y:y + h, x:x + w] = 7
+    low = np.roll(a, -3, 0) == 0
+    a[(a == 7) & low] = 8
+    return a
+
+oam = [("HUD", hud), ("TURN", text("TURN", 32, 16)), ("LOCK", text("LOCK", 32, 16)),
+       ("PAUSED", text("PAUSED", 64, 32)),
+       ("CLOUD0", cloud([(2, 18, 58, 5), (8, 14, 44, 5), (16, 10, 28, 5), (24, 7, 14, 4)])),
+       ("CLOUD1", cloud([(12, 18, 38, 4), (18, 15, 22, 4), (24, 12, 12, 4)]))]
+objpal = [snap(rgb(h)) for h in "000000 101018 fff4dc 5cd652 a4f47c 2890f0 78c8ff f4f4ff c8dcfc".split()]
+tiles = bytearray()
+for n, a in oam:
+    defs.append((f"OBJ_{n}", 512 + len(tiles) // 32))
+    for ty in range(0, a.shape[0], 8):
+        for tx in range(0, a.shape[1], 8):
+            t = a[ty:ty + 8, tx:tx + 8].reshape(-1, 2)
+            tiles.extend((t[:, 0] | t[:, 1] << 4).astype(np.uint8).tobytes())
+
+c15 = lambda c: c[0] >> 3 | c[1] >> 3 << 5 | c[2] >> 3 << 10
+FOCAL = 200
+recip = [0] + [min((FOCAL << 18) // z, 0x7fffffff) for z in range(1, 2048)]
+sky = []
+for y in range(160):
+    t = min(y / 48, 1)
+    sky.append(c15(tuple(int(a + (b - a) * t) for a, b in zip((20, 92, 240), (80, 176, 255)))))
+
+def arr(f, ty, name, vals, attr=""):
+    f.write(f"{attr}const {ty} {name}[{len(vals)}] = {{\n")
+    for i in range(0, len(vals), 24): f.write(",".join(map(str, vals[i:i + 24])) + ",\n")
+    f.write("};\n")
+
+open(f"{out}/sprites.bin", "wb").write(blob)
+open(f"{out}/objtiles.bin", "wb").write(tiles)
+with open(f"{out}/gfx.h", "w") as f:
+    f.write("#pragma once\n#include \"../src/gba.h\"\n"
+            "typedef struct { u32 off; s16 w, h, ox, oy; } Frame;\n"
+            "extern const Frame frames[]; extern const u8 sprite_data[]; extern const u16 obj_tiles[], obj_tiles_end[];\n"
+            "extern const u16 bg_pal[256], obj_pal[], sky_grad[160]; extern const s16 sin_tab[4096];\n"
+            "extern const s32 recip_z[2048], recip_dy[512];   /* in IWRAM */\n")
+    f.write(f"#define OBJ_PAL_LEN {len(objpal)}\n#define FOCAL {FOCAL}\n")
+    for n, v in defs: f.write(f"#define {n} {v}\n")
+    for i, (n, _) in enumerate(WORLD): f.write(f"#define C_{n} {i + 1}\n")
+with open(f"{out}/gfx.c", "w") as f:
+    f.write('#include "gfx.h"\n')
+    f.write(f"const Frame frames[{len(frames)}] = {{\n" + ",\n".join("{%d,%d,%d,%d,%d}" % t for t in frames) + "};\n")
+    arr(f, "u16", "bg_pal", [c15(c) for c in pal]); arr(f, "u16", "obj_pal", [c15(c) for c in objpal])
+    arr(f, "u16", "sky_grad", sky)
+    arr(f, "s16", "sin_tab", [round(math.sin(i * math.tau / 4096) * 16384) for i in range(4096)])
+    fast = '__attribute__((section(".iwram.tables"))) '
+    arr(f, "s32", "recip_z", recip, fast)
+    arr(f, "s32", "recip_dy", [0] + [(1 << 20) // i for i in range(1, 512)], fast)
+print(f"{len(frames)} frames, {len(blob) // 1024} KB sprites, {len(tiles)} B OBJ tiles")

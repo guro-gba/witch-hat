@@ -1,0 +1,374 @@
+/* Flat-shaded polygon renderer for mode 4. This whole file is built as ARM code and runs
+   from IWRAM. Verticals stay vertical: the camera only yaws, and looks down by shifting the
+   horizon. Depth order comes from sorting boxes and sprites, so there is no z-buffer. */
+#include "game.h"
+#include "gfx.h"
+
+typedef struct { s32 x, y, z; } Vec;      /* view space, Q8, y down */
+#define NEAR U(0.4)
+#define W 240
+#define H 160
+
+static u16 *page;
+static s32 cs, sn;
+static const Camera *cam;
+static int mesh_fill;                     /* draw every other line (see-through) */
+static s16 span_l[H], span_r[H];
+
+s32 isin(u32 a) { return sin_tab[(a >> 4) & 4095]; }
+s32 icos(u32 a) { return sin_tab[((a >> 4) + 1024) & 4095]; }
+
+static inline s32 persp(s32 z) {
+    return z < 2048 ? recip_z[z] : z < 8192 ? recip_z[z >> 2] >> 2 : recip_z[(z >> 4) & 2047] >> 4;
+}
+static inline int proj_x(const Vec *v) { return 120 + ((v->x * persp(v->z) + (1 << 17)) >> 18); }
+static inline int proj_y(const Vec *v) { return HORIZON + ((v->y * persp(v->z) + (1 << 17)) >> 18); }
+
+static inline Vec to_view(s32 x, s32 y, s32 z) {
+    x -= cam->x; z -= cam->z;
+    return (Vec){ (x * cs - z * sn) >> 14, cam->y - y, (x * sn + z * cs) >> 14 };
+}
+
+static inline void hspan(u16 *row, int l, int r, u32 c) {
+    if (l & 1) { row[l >> 1] = (row[l >> 1] & 0xff) | (c & 0xff00); l++; }
+    if (r & 1) { r--; row[r >> 1] = (row[r >> 1] & 0xff00) | (c & 0xff); }
+    if (l >= r) return;
+    u16 *p = row + (l >> 1), *e = row + (r >> 1);
+    if ((u32)p & 2) *p++ = c;
+    u32 *q = (u32 *)p; int n = e - p;
+    while (n >= 16) { q[0] = c; q[1] = c; q[2] = c; q[3] = c; q[4] = c; q[5] = c; q[6] = c; q[7] = c; q += 8; n -= 16; }
+    while (n >= 2) { *q++ = c; n -= 2; }
+    if (n) *(u16 *)q = c;
+}
+
+/* Clip against near, |x| <= z and |y| <= z. The wide guard band keeps 32-bit maths safe. */
+static inline s32 plane(const Vec *v, int p) {
+    switch (p) {
+    case 0: return v->z - NEAR;
+    case 1: return v->z + v->x;
+    case 2: return v->z - v->x;
+    case 3: return v->z + v->y;
+    default: return v->z - v->y;
+    }
+}
+static inline int outcode(const Vec *v) {
+    s32 x = v->x, y = v->y, z = v->z;
+    return (z < NEAR) | (z < -x) << 1 | (z < x) << 2 | (z < -y) << 3 | (z < y) << 4;
+}
+
+static __attribute__((noinline)) void poly(const Vec *v, int n, int color) {
+    Vec buf[2][12];
+    int any = 0, all = 31;
+    for (int i = 0; i < n; i++) { int o = outcode(&v[i]); any |= o; all &= o; }
+    if (all) return;
+    for (int p = 0, b = 0; any >> p; p++) {
+        if (!(any >> p & 1)) continue;
+        Vec *d = buf[b]; int m = 0;
+        for (int i = 0; i < n; i++) {
+            const Vec *a = &v[i], *c = &v[i + 1 == n ? 0 : i + 1];
+            s32 da = plane(a, p), dc = plane(c, p);
+            if (da >= 0) d[m++] = *a;
+            if ((da ^ dc) < 0) {
+                /* always interpolate from the inside vertex so shared edges match */
+                if (da < 0) { const Vec *t = a; a = c; c = t; s32 k = da; da = dc; dc = k; }
+                s32 t = (da << 12) / (da - dc);
+                d[m++] = (Vec){ a->x + (((c->x - a->x) * t) >> 12), a->y + (((c->y - a->y) * t) >> 12),
+                                a->z + (((c->z - a->z) * t) >> 12) };
+            }
+        }
+        if (m < 3) return;
+        v = d; n = m; b ^= 1;
+    }
+    int sx[12], sy[12], x0 = 9999, x1 = -9999, y0 = 9999, y1 = -9999;
+    for (int i = 0; i < n; i++) {
+        s32 z = v[i].z < NEAR ? NEAR : v[i].z, r = persp(z);
+        int x = sx[i] = 120 + ((v[i].x * r + (1 << 17)) >> 18);
+        int y = sy[i] = HORIZON + ((v[i].y * r + (1 << 17)) >> 18);
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+    }
+    if (x1 <= 0 || x0 >= W || y1 <= 0 || y0 >= H || y0 == y1) return;
+    s32 area = 0;
+    for (int i = 1; i + 1 < n; i++)
+        area += (sx[i] - sx[0]) * (sy[i + 1] - sy[0]) - (sx[i + 1] - sx[0]) * (sy[i] - sy[0]);
+    if (!area) return;
+    if (y0 < 0) y0 = 0;
+    if (y1 > H) y1 = H;
+    for (int i = 0; i < n; i++) {
+        int j = i + 1 == n ? 0 : i + 1;
+        int ax = sx[i], ay = sy[i], bx = sx[j], by = sy[j];
+        if (ay == by) continue;
+        /* positive area = clockwise on screen: edges going down are on the right */
+        s16 *side = (ay < by) == (area > 0) ? span_r : span_l;
+        if (ay > by) { int t = ax; ax = bx; bx = t; t = ay; ay = by; by = t; }
+        s32 step = ((bx - ax) * recip_dy[by - ay]) >> 4, x = (ax << 16) + 0x8000;
+        if (ay < 0) { x += step * -ay; ay = 0; }
+        if (by > H) by = H;
+        for (; ay < by; ay++, x += step) side[ay] = x >> 16;
+    }
+    u32 c = color * 0x01010101u;
+    /* locals, so the compiler does not reload globals after every VRAM write */
+    int stride = 1, h = y1 - y0;
+    if (mesh_fill) { stride = 2; if (y0 & 1) { y0++; h--; } }
+    u16 *row = page + y0 * (W / 2);
+    const s16 *lp = span_l + y0, *rp = span_r + y0;
+    for (; h > 0; h -= stride, row += stride * (W / 2), lp += stride, rp += stride) {
+        int l = *lp, r = *rp;
+        if (l < 0) l = 0;
+        if (r > W) r = W;
+        if (l < r) hspan(row, l, r, c);
+    }
+}
+
+static inline Vec lerp(const Vec *a, const Vec *b, s32 t) {   /* t: 0..256 */
+    return (Vec){ a->x + (((b->x - a->x) * t) >> 8), a->y + (((b->y - a->y) * t) >> 8),
+                  a->z + (((b->z - a->z) * t) >> 8) };
+}
+
+/* One rock face: base colour, slanted dark strips, grass lip. Order: bottom l/r, top l/r. */
+static void rock_face(const Vec *bl, const Vec *br, const Vec *tl, const Vec *tr,
+                      int strips, s32 lip, int side) {
+    Vec q[4] = { *tl, *tr, *br, *bl };
+    int o = 31;
+    for (int i = 0; i < 4; i++) o &= outcode(&q[i]);
+    if (o) return;
+    poly(q, 4, side ? C_ROCK2_L : C_ROCK_L);
+    int d = 256 / strips;
+    for (int i = 0; i < strips; i++) {
+        s32 a = i * d + (i & 1 ? d / 4 : 0), w = d * 7 / 16, sk = d * 5 / 16;
+        s32 b0 = a, b1 = a + w, t0 = a + sk, t1 = a + w + sk;
+        if (t1 > 256) t1 = 256;
+        Vec s[4] = { lerp(tl, tr, t0), lerp(tl, tr, t1), lerp(bl, br, b1), lerp(bl, br, b0) };
+        poly(s, 4, side ? C_ROCK2_D : C_ROCK_D);
+    }
+    Vec g[4] = { *tl, *tr, lerp(tr, br, lip), lerp(tl, bl, lip) };
+    poly(g, 4, C_LIP);
+}
+
+static void shadow(const Billboard *b, const Box *on) {
+    static const s8 ox[8] = { 100, 71, 0, -71, -100, -71, 0, 71 }, oz[8] = { 0, 71, 100, 71, 0, -71, -100, -71 };
+    Vec v[8];
+    for (int i = 0; i < 8; i++) {
+        s32 x = b->x + ((ox[i] * b->shadow) >> 5), z = b->z + ((oz[i] * b->shadow) >> 5);
+        if (on) {
+            s32 t = on->taper;
+            if (x < on->x0 + t) x = on->x0 + t;
+            if (x > on->x1 - t) x = on->x1 - t;
+            if (z < on->z0 + t) z = on->z0 + t;
+            if (z > on->z1 - t) z = on->z1 - t;
+        }
+        v[i] = to_view(x, b->shadow_y, z);
+    }
+    poly(v, 8, on ? C_SHADOW_TOP : C_SHADOW);
+}
+
+static void draw_box(const Box *b, s32 dist) {
+    s32 t = b->taper, h = b->y1 - b->y0;
+    Vec lo[4], hi[4];
+    const s32 bx[4] = { b->x0, b->x1, b->x1, b->x0 }, bz[4] = { b->z0, b->z0, b->z1, b->z1 };
+    const s32 tx[4] = { b->x0 + t, b->x1 - t, b->x1 - t, b->x0 + t };
+    const s32 tz[4] = { b->z0 + t, b->z0 + t, b->z1 - t, b->z1 - t };
+    for (int i = 0; i < 4; i++) { lo[i] = to_view(bx[i], b->y0, bz[i]); hi[i] = to_view(tx[i], b->y1, tz[i]); }
+    /* the sides lean, so compare the camera with the side at the camera's own height */
+    s32 in = t ? t * (cam->y - b->y0) / h : 0;
+    int vis[4] = { cam->z < b->z0 + in, cam->x > b->x1 - in, cam->z > b->z1 - in, cam->x < b->x0 + in };
+    s32 lip = (h > U(1) ? U(0.22) * 256 : U(0.15) * 256) / h;
+    for (int i = 0; i < 4; i++) {
+        if (!vis[i]) continue;
+        int j = (i + 1) & 3;
+        s32 len = i & 1 ? b->z1 - b->z0 : b->x1 - b->x0;
+        int strips = b->scenery ? len >> 10 : (len + U(.8)) / U(1.6);   /* 1 per 4 or 1.6 units */
+        if (dist > U(16)) strips = (strips + 1) >> 1;          /* fewer stripes far away */
+        if (strips < 1) strips = 1;
+        rock_face(&lo[i], &lo[j], &hi[i], &hi[j], strips, lip, i & 1);
+    }
+    if (cam->y > b->y1) poly(hi, 4, C_TOP);
+    else if (cam->y < b->y0) poly(lo, 4, C_ROCK_BOT);
+}
+
+/* Scaled sprite drawn into the page, two pixels at a time (VRAM has no byte writes). */
+static void blit(const Frame *f, int sx, int sy, s32 scale) {
+    static u8 cols[W + 2];
+    if (!f->w) return;
+    int dw = (f->w * scale + 128) >> 8, dh = (f->h * scale + 128) >> 8;
+    if (dw < 1 || dh < 1 || dw > 500 || dh > 500) return;
+    int x = sx + ((f->ox * scale) >> 8), y = sy + ((f->oy * scale) >> 8);
+    int x0 = x < 0 ? 0 : x, x1 = x + dw > W ? W : x + dw, y0 = y < 0 ? 0 : y, y1 = y + dh > H ? H : y + dh;
+    if (x0 >= x1 || y0 >= y1) return;
+    s32 du = (f->w * recip_dy[dw]) >> 4, dv = (f->h * recip_dy[dh]) >> 4;
+    s32 u = (x0 - x) * du + (du >> 1), v = (y0 - y) * dv + (dv >> 1);
+    for (int i = x0; i < x1; i++, u += du) cols[i] = u >> 16;
+    const u8 *src = sprite_data + f->off;
+    u16 *row = page + y0 * (W / 2);
+    for (int j = y0; j < y1; j++, row += W / 2, v += dv) {
+        const u8 *s = src + (v >> 16) * f->w;
+        int i = x0;
+        if (i & 1) { u32 c = s[cols[i]]; if (c) row[i >> 1] = (row[i >> 1] & 0xff) | c << 8; i++; }
+        for (; i + 1 < x1; i += 2) {
+            u32 a = s[cols[i]], b = s[cols[i + 1]];
+            if (a && b) row[i >> 1] = a | b << 8;
+            else if (a) row[i >> 1] = (row[i >> 1] & 0xff00) | a;
+            else if (b) row[i >> 1] = (row[i >> 1] & 0xff) | b << 8;
+        }
+        if (i < x1) { u32 c = s[cols[i]]; if (c) row[i >> 1] = (row[i >> 1] & 0xff00) | c; }
+    }
+}
+
+static void draw_billboard(const Billboard *b, int is_player) {
+    Vec v = to_view(b->x, b->y, b->z);
+    if (is_player) {                       /* fixed distance: always 1:1 and pixel steady */
+        blit(&frames[b->frame], proj_x(&v) & ~1, proj_y(&v), 256);
+        return;
+    }
+    if (v.z < (b->shadow ? U(3.8) : U(1.5)) ||   /* skip enemies crowding the camera */
+         v.x > v.z || -v.x > v.z || v.y > 2 * v.z || -v.y > v.z) return;
+    /* CAM_DIST / z, reusing the perspective table (FOCAL << 18) / z */
+    s32 k = (persp(v.z) >> 8) * (CAM_DIST * 256 / FOCAL) >> 10;
+    blit(&frames[b->frame], proj_x(&v), proj_y(&v), (k * b->scale) >> 8);
+}
+
+static void backdrop(void) {
+    /* peaks: bearing (1/256 turn), half width, height; drawn at infinity */
+    static const u8 peak[][3] = { {4,20,24}, {24,16,17}, {40,22,27}, {62,18,18}, {82,22,25}, {104,17,16},
+        {122,21,24}, {144,18,17}, {162,22,27}, {184,16,16}, {202,21,23}, {222,19,18}, {240,18,20} };
+    for (u32 i = 0; i < sizeof peak / 3; i++) {
+        u16 a = (peak[i][0] << 8) - cam->yaw;
+        s32 c = icos(a), s = isin(a);
+        if (c < 4000) continue;
+        s32 z = c >> 1, x = s >> 1, wx = (peak[i][1] * c) >> 9, wz = -(peak[i][1] * s) >> 9, h = peak[i][2] * 40;
+        Vec l = { x - wx * 2, 0, z - wz * 2 }, r = { x + wx * 2, 0, z + wz * 2 }, t = { x, -h, z };
+        Vec m = { x + wx / 2, 0, z + wz / 2 };
+        Vec tri[3] = { l, t, r }, lit[3] = { t, r, m };
+        poly(tri, 3, C_MOUNT_D);
+        poly(lit, 3, C_MOUNT_L);
+    }
+}
+
+static void ground(void) {
+    static const s8 shape[4][12] = {       /* six points in 1/64 of a cell */
+        { -28,-10, -8,-24, 22,-18, 30,6, 6,22, -20,14 }, { -20,-20, 10,-28, 28,-4, 16,20, -8,26, -30,8 },
+        { -30,-4, -12,-16, 16,-14, 28,0, 12,12, -16,10 }, { -14,-26, 8,-22, 20,2, 12,26, -10,24, -22,0 } };
+    s32 cx = (cam->x + ((sn * 13) >> 6)) / U(4), cz = (cam->z + ((cs * 13) >> 6)) / U(4);
+    for (int j = cz - 5; j <= cz + 5; j++)
+        for (int i = cx - 5; i <= cx + 5; i++) {
+            u32 k = (u32)(i * 73856093) ^ (u32)(j * 19349663); k ^= k >> 13; k *= 0x5bd1e995; k ^= k >> 15;
+            if ((k & 7) > 4) continue;
+            s32 px = i * U(4) + ((k >> 8) & 511), pz = j * U(4) + ((k >> 17) & 511);
+            Vec c = to_view(px, 0, pz);
+            if (c.z < -U(2) || c.z > U(26) || c.x > c.z + U(3) || -c.x > c.z + U(3)) continue;
+            const s8 *s = shape[(k >> 4) & 3];
+            Vec v[6];
+            for (int n = 0; n < 6; n++) {
+                s32 x = s[n * 2] * 10, z = s[n * 2 + 1] * 10;
+                v[n] = (Vec){ c.x + ((x * cs - z * sn) >> 14), c.y, c.z + ((x * sn + z * cs) >> 14) };
+            }
+            poly(v, 6, k & 8 ? C_GRASS_LIGHT : C_GRASS_DARK);
+        }
+    for (int i = 0; i < num_paths; i++) {
+        const PathSeg *p = &paths[i];
+        Vec v[4] = { to_view(p->x0 - p->w, 0, p->z0), to_view(p->x1 - p->w, 0, p->z1),
+                     to_view(p->x1 + p->w, 0, p->z1), to_view(p->x0 + p->w, 0, p->z0) };
+        poly(v, 4, i & 1 ? C_PATH_DARK : C_PATH);
+    }
+}
+
+/* ---- depth order ---- */
+typedef struct { s32 x0, x1, y0, y1, z0, z1; s16 l, r; s32 dist; s8 box, bb; } Item;
+
+/* True if nothing in j can cover any part of k as seen from the camera. */
+static inline int clear_of(const Item *k, const Item *j) {
+    if (k->r <= j->l || j->r <= k->l) return 1;
+    return (k->x1 <= j->x0 && cam->x <= j->x0) || (k->x0 >= j->x1 && cam->x >= j->x1) ||
+           (k->z1 <= j->z0 && cam->z <= j->z0) || (k->z0 >= j->z1 && cam->z >= j->z1) ||
+           (k->y1 <= j->y0 && cam->y <= j->y0) || (k->y0 >= j->y1 && cam->y >= j->y1);
+}
+
+/* Screen x range of a footprint; 0 if it is entirely off screen. */
+static int extent(Item *it) {
+    int l = 9999, r = -9999, front = 0, behind = 0;
+    for (int i = 0; i < 4; i++) {
+        Vec v = to_view(i & 1 ? it->x1 : it->x0, 0, i & 2 ? it->z1 : it->z0);
+        if (v.z < NEAR) { behind = 1; continue; }
+        front = 1;
+        int x = v.x > v.z * 2 ? 520 : v.x < -v.z * 2 ? -280 : proj_x(&v);
+        if (x < l) l = x;
+        if (x > r) r = x;
+    }
+    if (!front) return 0;
+    if (behind) { l = -9999; r = 9999; }
+    it->l = l; it->r = r;
+    return r > 0 && l < W;
+}
+
+static int hides_player(const Box *b, const Billboard *p) {
+    for (int i = 1; i < 8; i++) {          /* walk from the player's chest to the camera */
+        s32 x = p->x + ((cam->x - p->x) * i >> 3), z = p->z + ((cam->z - p->z) * i >> 3);
+        s32 y = p->y + U(.6) + ((cam->y - p->y - U(.6)) * i >> 3);
+        if (x > b->x0 - U(.4) && x < b->x1 + U(.4) && z > b->z0 - U(.4) && z < b->z1 + U(.4) &&
+            y > b->y0 - U(.2) && y < b->y1) return 1;
+    }
+    return 0;
+}
+
+void render_scene(u16 *pg, const Camera *c, const Billboard *bb, int nbb, const Billboard *player) {
+    static Item items[40];
+    static u8 order[40];
+    page = pg; cam = c; cs = icos(c->yaw); sn = isin(c->yaw); mesh_fill = 0;
+
+    fill_words(page, 0, 240 * HORIZON);                          /* colour 0 = sky */
+    backdrop();
+    fill_words(page + HORIZON * 120, C_GRASS_FAR * 0x01010101u, 240 * 4);
+    fill_words(page + (HORIZON + 4) * 120, C_GRASS * 0x01010101u, 240 * 110);
+   
+    ground();
+   
+
+    int n = 0;
+    for (int i = 0; i < num_boxes; i++) {
+        const Box *b = &boxes[i];
+        Item *it = &items[n];
+        *it = (Item){ b->x0, b->x1, b->y0, b->y1, b->z0, b->z1, 0, 0, 0, i, -1 };
+        if (extent(it)) n++;
+    }
+    for (int i = 0; i < nbb; i++) {
+        const Billboard *b = &bb[i];
+        s32 r = b->radius;
+        Item *it = &items[n];
+        *it = (Item){ b->x - r, b->x + r, b->y, b->y + b->height, b->z - r, b->z + r, 0, 0, 0, -1, i };
+        if (!extent(it)) continue;
+        it->l -= 12; it->r += 12;          /* art is a little wider than its footprint */
+        n++;
+        if (b->shadow && b->support < 0) shadow(b, 0);
+    }
+    for (int i = 0; i < n; i++) {
+        Item *it = &items[i];
+        s32 dx = ((it->x0 + it->x1) >> 1) - cam->x, dz = ((it->z0 + it->z1) >> 1) - cam->z;
+        it->dist = (dx * sn + dz * cs) >> 14;
+        int j = i;
+        while (j && items[order[j - 1]].dist < it->dist) { order[j] = order[j - 1]; j--; }
+        order[j] = i;
+    }
+   
+    for (int i = 0; i < n; i++) {
+        int pick = i;
+        for (int j = i; j < n; j++) {
+            int ok = 1;
+            for (int k = i; k < n && ok; k++) ok = k == j || clear_of(&items[order[k]], &items[order[j]]);
+            if (ok) { pick = j; break; }
+        }
+        u8 o = order[pick];
+        for (; pick > i; pick--) order[pick] = order[pick - 1];
+        order[i] = o;
+        const Item *it = &items[o];
+        if (it->box >= 0) {
+            mesh_fill = hides_player(&boxes[it->box], player);
+            draw_box(&boxes[it->box], it->dist);
+            for (int k = 0; k < nbb; k++)
+                if (bb[k].shadow && bb[k].support == it->box && cam->y > boxes[it->box].y1) shadow(&bb[k], &boxes[it->box]);
+            mesh_fill = 0;
+        } else draw_billboard(&bb[it->bb], &bb[it->bb] == player);
+    }
+   
+}

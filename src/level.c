@@ -1,0 +1,39 @@
+#include "game.h"
+#define B(x0,x1,z0,z1,y0,y1,t,s) {U(x0),U(x1),U(y0),U(y1),U(z0),U(z1),U(t),s}
+const Box boxes[] = {
+    /* right-hand route, each step within one jump */
+    B(4, 8, 10, 14, 0, 1.3, .2, 0),
+    B(10, 13.5, 13, 16.5, 0, 2.6, .25, 0),
+    B(9, 12.5, 19, 22.5, 0, 3.9, .3, 0),
+    B(4.2, 7.2, 16.4, 19.4, 4.6, 5.2, 0, 0),        /* floating slab */
+    B(2, 6.5, 21.5, 25, 0, 2.6, .25, 0),
+    /* left-hand pair */
+    B(-10, -6, 9, 12.5, 0, 1.2, .2, 0),
+    B(-15.5, -11.5, 11, 15, 0, 2.4, .25, 0),
+    /* behind the start */
+    B(-5, -1, -14, -10, 0, 1.5, .2, 0),
+    B(1, 5, -18, -14, 0, 2.8, .25, 0),
+    /* cliffs around the field; low ones show their grass tops */
+    B(-36, -10, 26, 40, 0, 2.6, 1.2, 1),
+    B(-10, 9, 29, 40, 0, 1.8, 1, 1),
+    B(9, 38, 27, 40, 0, 4.6, 2, 1),
+    B(27, 40, 2, 27, 0, 2.7, 1.2, 1),
+    B(28, 40, -28, 2, 0, 5, 2, 1),
+    B(4, 40, -42, -28, 0, 2.5, 1.2, 1),
+    B(-38, 4, -42, -27, 0, 4.4, 2, 1),
+    B(-42, -28, -27, -4, 0, 2.4, 1.2, 1),
+    B(-42, -27, -4, 26, 0, 4.2, 1.8, 1),
+};
+const int num_boxes = sizeof boxes / sizeof *boxes;
+#define P(a,b,c,d,w) {U(a),U(b),U(c),U(d),U(w)}
+const PathSeg paths[] = {
+    P(0, -8, 0, -3, .9), P(0, -3, 0, 2, .9), P(0, 2, .5, 7, .9), P(.5, 7, 0, 12, .9),
+    P(0, 12, -1.5, 17, .9), P(-1.5, 17, -2, 22, .9), P(-2, 22, -2, 28, .9),
+};
+const int num_paths = sizeof paths / sizeof *paths;
+#define E(x,z,k) {U(x),U(z),k}
+const EnemySpawn spawns[] = {
+    E(-3.5, 4.5, 0), E(4, 7, 1), E(-3, 14, 0), E(11.7, 15, 1), E(-13.5, 13, 0),
+    E(16, 6, 0), E(-8, -5, 1), E(-3, -12, 0), E(9, -9, 1), E(4, 23, 1),
+};
+const int num_spawns = sizeof spawns / sizeof *spawns;

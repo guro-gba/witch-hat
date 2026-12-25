@@ -1,0 +1,6 @@
+build/
+*.gba
+# Third-party sprite packs: licences unconfirmed, do not commit
+assets/packs/*
+!assets/packs/README.md
+__pycache__/
