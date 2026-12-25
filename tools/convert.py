@@ -122,10 +122,23 @@ def cloud(blobs):
     a[(a == 7) & low] = 8
     return a
 
-oam = [("HUD", hud), ("PAUSED", text("PAUSED", 64, 32)),
+def reticle():
+    """Lock-on marker: a broken ring with four inward arrowheads. The game spins and scales it."""
+    a = np.zeros((32, 32), np.uint8)
+    for y in range(32):
+        for x in range(32):
+            dx, dy = x - 15.5, y - 15.5
+            d, u, v = math.hypot(dx, dy), max(abs(dx), abs(dy)), min(abs(dx), abs(dy))
+            if 12 <= d < 14 and v > 4.5: a[y, x] = 9 if d < 13 else 10       # ring, open at the arrows
+            if 9 <= u < 15 and v <= (u - 9) * .6 + .5: a[y, x] = 11 if u < 12 else 10
+    p = np.pad(a, 1)
+    near = sum(np.roll(p, 1, ax) + np.roll(p, -1, ax) for ax in (0, 1))[1:-1, 1:-1] > 0
+    return np.where((a == 0) & near, 1, a).astype(np.uint8)
+
+oam = [("HUD", hud), ("PAUSED", text("PAUSED", 64, 32)), ("RETICLE", reticle()),
        ("CLOUD0", cloud([(2, 18, 58, 5), (8, 14, 44, 5), (16, 10, 28, 5), (24, 7, 14, 4)])),
        ("CLOUD1", cloud([(12, 18, 38, 4), (18, 15, 22, 4), (24, 12, 12, 4)]))]
-objpal = [snap(rgb(h)) for h in "000000 101018 fff4dc 5cd652 a4f47c 2890f0 78c8ff f4f4ff c8dcfc".split()]
+objpal = [snap(rgb(h)) for h in "000000 101018 fff4dc 5cd652 a4f47c 2890f0 78c8ff f4f4ff c8dcfc ff9c20 f05818 fff0a0".split()]
 tiles = bytearray()
 for n, a in oam:
     defs.append((f"OBJ_{n}", 512 + len(tiles) // 32))

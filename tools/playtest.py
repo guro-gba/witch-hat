@@ -65,6 +65,24 @@ e = Emu(rom); e.run(30)       # fresh start: camera points along +z
 a = e.state(); e.run(60, "UP"); b = e.state(); print("      run speed", round((b["z"] - a["z"]) / (b["ticks"] - a["ticks"]) * 60, 1), "units/s")
 e.run(60, "DOWN")
 
+# --- lock-on
+e = Emu(rom); e.run(30)
+e.run(4, "SELECT"); first = e.state()["lock"]; snap(); e.run(50); s = e.state(); snap()
+check("Select locks on", first >= 0)
+check("target is brought to mid-screen", near(s["ret_x"], 120, 4), s["ret_x"])
+seen = [first]
+for _ in range(4): e.tap("SELECT", after=40); seen.append(e.state()["lock"])
+check("each press moves to a new enemy", len(set(seen)) == 5, seen); snap()
+a = e.state(); e.run(120, "RIGHT"); b = e.state(); snap()
+check("lock holds while circling", b["lock"] == a["lock"] and near(b["ret_x"], 120, 20) and b["x"] != a["x"], b["ret_x"])
+e.run(30); s = e.state(); check("standing player faces the target", abs(turn(s["facing"], s["yaw"])) < 6000)
+e.run(300, "UP"); s = e.state(); check("running at the target stops beside it", s["lock"] == a["lock"] and near(s["ret_x"], 120, 30))
+e.run(40, "SELECT"); check("holding Select releases", e.state()["lock"] == -1)
+e.run(20); a = e.state(); e.run(20); check("camera stays put after release", e.state()["yaw"] == a["yaw"])
+e.tap("LEFT", after=2); e.run(4, "R"); e.run(30); e.run(1, "SELECT"); e.run(30)
+locked = e.state()["lock"]; e.run(10, "L"); check("one-frame tap locks; L or R lets go", locked >= 0 and e.state()["lock"] == -1)
+
+e = Emu(rom); e.run(30); a = e.state(); e.run(60, "UP"); e.run(60, "DOWN")
 # --- climb the platforms using only the d-pad and B
 def goto(x=None, z=None, jump=False, limit=240):
     n = 0

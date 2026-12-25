@@ -14,7 +14,12 @@ This is an early movement demo. Enemies are only scenery for now.
 | L + R | Flip the camera 180° |
 | B | Jump (the longer you hold, the higher she goes) |
 | A | Ranged attack |
+| Select | Lock on to the most centred enemy; press again for the next one |
+| Select (hold) | Let go of the target |
 | Start | Pause |
+
+While locked on, up runs at the target, left and right circle it, and shots aim at it.
+Rotating the camera with L or R also lets go.
 
 ## Build
 

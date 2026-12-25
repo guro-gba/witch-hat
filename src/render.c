@@ -24,6 +24,16 @@ static inline s32 persp(s32 z) {
 static inline int proj_x(const Vec *v) { return 120 + ((v->x * persp(v->z) + (1 << 17)) >> 18); }
 static inline int proj_y(const Vec *v) { return HORIZON + ((v->y * persp(v->z) + (1 << 17)) >> 18); }
 
+/* For the game code: screen position of a world point. Returns its depth, Q8 (0 = behind). */
+s32 project(const Camera *c, s32 x, s32 y, s32 z, int *sx, int *sy) {
+    s32 co = icos(c->yaw), si = isin(c->yaw);
+    x -= c->x; z -= c->z;
+    Vec v = { (x * co - z * si) >> 14, c->y - y, (x * si + z * co) >> 14 };
+    if (v.z < NEAR || v.x > v.z || -v.x > v.z || v.y > 2 * v.z || -v.y > 2 * v.z) return 0;
+    *sx = proj_x(&v); *sy = proj_y(&v);
+    return v.z;
+}
+
 static inline Vec to_view(s32 x, s32 y, s32 z) {
     x -= cam->x; z -= cam->z;
     return (Vec){ (x * cs - z * sn) >> 14, cam->y - y, (x * sn + z * cs) >> 14 };

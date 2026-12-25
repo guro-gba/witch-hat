@@ -41,5 +41,6 @@ extern const int num_spawns;
 
 s32 isin(u32 a);
 s32 icos(u32 a);
+s32 project(const Camera *cam, s32 x, s32 y, s32 z, int *sx, int *sy);
 void render_scene(u16 *page, const Camera *cam, const Billboard *bb, int nbb, const Billboard *player);
 void fill_words(void *dst, u32 value, u32 bytes);   /* bytes: multiple of 32 */

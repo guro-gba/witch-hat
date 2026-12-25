@@ -12,7 +12,7 @@ class _Game(C.Structure):
     _fields_ = [("path", C.c_char_p), ("data", C.c_void_p), ("size", C.c_size_t), ("meta", C.c_char_p)]
 
 class Emu:
-    FIELDS = "magic ticks frames paused grounded x y z yaw facing shots".split()
+    FIELDS = "magic ticks frames paused grounded x y z yaw facing shots lock ret_x ret_y".split()
     def __init__(self, rom):
         self.lib = L = C.CDLL(CORE); self.keys = set(); self.mem = {}; self.fmt = 0; self.img = None; self.n = 0
         T = C.CFUNCTYPE
@@ -45,7 +45,7 @@ class Emu:
         self.keys = set()
     def tap(self, *keys, after=0): self.run(3, *keys); self.run(after) if after else None
     def state(self):
-        v = struct.unpack("<5I3i3I", C.string_at(self.mem[0x02000000], 44))
+        v = struct.unpack("<5I3i3I3i", C.string_at(self.mem[0x02000000], 56))
         s = dict(zip(self.FIELDS, v))
         for k in "xyz": s[k] = round(s[k] / 65536, 2)
         return s

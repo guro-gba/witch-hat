@@ -12,6 +12,14 @@
 #define CHORD_TICKS 12           /* L and R this close together count as pressed at once */
 #define COYOTE 6
 #define JUMP_BUFFER 6
+#define LOCK_RANGE U(24)
+#define LOCK_BREAK U(29)          /* lock drops beyond this */
+#define LOCK_TIE 16               /* pixels: enemies this similarly centred are ranked by distance */
+#define LOCK_SIDE U(1.4)          /* over-the-shoulder camera shift */
+#define LOCK_MIN U(1.1)           /* she stops running at the target here */
+#define RELEASE_HOLD 24           /* hold Select this long to let go */
+#define AIM_TICKS 14              /* face the target this long after a running shot */
+#define AIM_HEIGHT U(0.6)
 #define SHOT_SPEED Q(0.30)
 #define SHOT_LIFE 70
 #define CAST_RELEASE 10
@@ -20,12 +28,12 @@
 #define TALL U(1.6)
 #define MAX_SHOTS 4
 
-typedef struct { s32 x, y, z, vx, vz; u16 yaw; u8 life, boom; } Shot;
+typedef struct { s32 x, y, z, vx, vy, vz; u16 yaw; u8 life, boom; } Shot;
 
 static struct {
     s32 x, y, z, vy;              /* Q16 */
     u16 facing;
-    u8 grounded, coyote, buffer, moving, land, cast;
+    u8 grounded, coyote, buffer, moving, land, cast, aim;
     s8 support;
     s32 shadow_y;
     u32 anim;
@@ -38,8 +46,15 @@ static u8 paused, flip, turn_ticks, chord;
 static u32 tick;
 static Billboard enemies[MAX_BB];
 
+static s8 lock = -1;              /* index into enemies, -1 = none */
+static u8 lock_ticks, sel_ticks;
+static u16 lock_seen, lock_pool;  /* bit masks: visited this round / were on screen while locking */
+static s32 lock_dist, cam_side;   /* Q8 */
+static s16 lock_dir;              /* which shoulder: +1 puts her on the left */
+static u16 lock_yaw;              /* direction from the player to the target */
+
 /* Read by tools/playtest.py */
-typedef struct { u32 magic, ticks, frames, paused, grounded; s32 x, y, z; u32 yaw, facing, shots; } Debug;
+typedef struct { u32 magic, ticks, frames, paused, grounded; s32 x, y, z; u32 yaw, facing, shots; s32 lock, ret_x, ret_y; } Debug;
 EWRAM_BSS Debug dbg;
 
 static volatile u32 vblanks, keys_seen;   /* keys_seen: held at any VBlank since last read */
@@ -116,12 +131,19 @@ static void fall(void) {
 
 /* ---- shots ---- */
 static void fire(void) {
+    u16 yaw = lock >= 0 ? lock_yaw : pl.facing;
+    s32 vy = 0;
+    if (lock >= 0) {                               /* aim up or down at the target too */
+        s32 d = lock_dist < U(1) ? U(1) : lock_dist;
+        vy = (enemies[lock].y + AIM_HEIGHT - (pl.y >> 8) - U(.8)) * (SHOT_SPEED >> 4) / d << 4;
+        pl.facing = yaw; pl.aim = AIM_TICKS;
+    }
     for (int i = 0; i < MAX_SHOTS; i++) {
         Shot *s = &shots[i];
         if (s->life || s->boom) continue;
-        s32 sx = isin(pl.facing), cz = icos(pl.facing);
-        *s = (Shot){ pl.x + sx * 2, pl.y + Q(0.8), pl.z + cz * 2, (SHOT_SPEED >> 8) * sx >> 6, (SHOT_SPEED >> 8) * cz >> 6,
-                     pl.facing, SHOT_LIFE, 0 };
+        s32 sx = isin(yaw), cz = icos(yaw);
+        *s = (Shot){ pl.x + sx * 2, pl.y + Q(0.8), pl.z + cz * 2, (SHOT_SPEED >> 8) * sx >> 6, vy, (SHOT_SPEED >> 8) * cz >> 6,
+                     yaw, SHOT_LIFE, 0 };
         return;
     }
 }
@@ -130,18 +152,130 @@ static void update_shots(void) {
         Shot *s = &shots[i];
         if (s->boom) { if (++s->boom >= 40) s->boom = 0; continue; }
         if (!s->life) continue;
-        s->x += s->vx; s->z += s->vz;
+        s->x += s->vx; s->y += s->vy; s->z += s->vz;
         s32 x = s->x >> 8, y = s->y >> 8, z = s->z >> 8;
-        int hit = --s->life == 0;
+        int hit = --s->life == 0 || y < U(.1);
         for (int b = 0; b < num_boxes; b++)
             hit |= y > boxes[b].y0 && y < boxes[b].y1 && overlaps(&boxes[b], x, z, U(.15));
-        if (hit) { s->x -= s->vx * 2; s->z -= s->vz * 2; s->life = 0; s->boom = 1; }
+        if (hit) { s->x -= s->vx * 2; s->y -= s->vy * 2; s->z -= s->vz * 2; s->life = 0; s->boom = 1; }
     }
+}
+
+/* ---- lock-on ---- */
+static u32 isqrt(u32 v) {
+    u32 r = 0;
+    for (u32 b = 1u << 30; b; b >>= 2) {
+        if (v >= r + b) { v -= r + b; r = (r >> 1) + b; } else r >>= 1;
+    }
+    return r;
+}
+static u16 bearing(s32 dx, s32 dz) {               /* angle whose (sin, cos) points along (dx, dz) */
+    u16 a = 0;
+    for (int step = 0x4000; step >= 8; step >>= 1)
+        a += dx * (icos(a) >> 4) - dz * (isin(a) >> 4) > 0 ? step : -step;
+    return a;
+}
+static s32 player_dist(const Billboard *t) {
+    s32 dx = t->x - (pl.x >> 8), dz = t->z - (pl.z >> 8);
+    return isqrt(dx * dx + dz * dz);
+}
+static int in_sight(const Billboard *t) {
+    s32 ty = t->y + U(.9);
+    for (int i = 8; i < 32; i++) {                 /* boxes right by the camera are drawn see-through */
+        s32 x = cam.x + ((t->x - cam.x) * i >> 5), y = cam.y + ((ty - cam.y) * i >> 5), z = cam.z + ((t->z - cam.z) * i >> 5);
+        for (int b = 0; b < num_boxes; b++)
+            if (y > boxes[b].y0 && y < boxes[b].y1 && overlaps(&boxes[b], x, z, 0)) return 0;
+    }
+    return 1;
+}
+/* Most centred visible enemy that is not in `skip`; near-ties go to the one closest to the player.
+   Enemies that were on screen earlier in this lock stay eligible after the camera turns away. */
+static int find_target(u32 skip) {
+    s16 off[MAX_BB];
+    int best = 0x7fff, pick = -1;
+    s32 near = 0;
+    for (int i = 0; i < num_spawns; i++) {
+        const Billboard *t = &enemies[i];
+        int sx, sy;
+        off[i] = -1;
+        if (skip >> i & 1 || player_dist(t) > LOCK_RANGE) continue;
+        s32 z = project(&cam, t->x, t->y + AIM_HEIGHT, t->z, &sx, &sy);
+        int shown = z >= U(3.8) && sx >= 4 && sx <= 236 && sy >= 4 && sy <= 156 && in_sight(t);
+        if (shown) {
+            off[i] = isqrt((sx - 120) * (sx - 120) + (sy - 80) * (sy - 80));
+            lock_pool |= 1 << i;
+        } else if (lock_pool >> i & 1) {
+            s32 turn = (s16)(bearing(t->x - cam.x, t->z - cam.z) - cam.yaw);
+            off[i] = 200 + ((turn < 0 ? -turn : turn) >> 6);
+        } else continue;
+        if (off[i] < best) best = off[i];
+    }
+    for (int i = 0; i < num_spawns; i++) {
+        if (off[i] < 0 || off[i] > best + LOCK_TIE) continue;
+        s32 d = player_dist(&enemies[i]);
+        if (pick < 0 || d < near) { pick = i; near = d; }
+    }
+    return pick;
+}
+static void set_lock(int i) {
+    lock = i; lock_ticks = 0;
+    if (i < 0) { lock_seen = 0; return; }
+    lock_seen |= 1 << i;
+    flip = 0; turn_vel = 0;
+    s32 dx = enemies[i].x - (pl.x >> 8), dz = enemies[i].z - (pl.z >> 8);
+    lock_dir = (s16)(bearing(dx, dz) - cam.yaw) >= 0 ? 1 : -1;     /* shoulder that turns the camera least */
+}
+static void next_lock(void) {
+    int i = find_target(lock_seen);
+    if (i < 0) {                                   /* seen them all: start the round again */
+        i = find_target(1 << lock);
+        if (i < 0) return;
+        lock_seen = 1 << lock;
+    }
+    set_lock(i);
+}
+static void update_lock(u32 held, u32 hit) {
+    if (lock < 0) {
+        if (hit & KEY_SELECT) { lock_seen = lock_pool = 0; set_lock(find_target(0)); }
+    } else {
+        if (hit & KEY_SELECT) sel_ticks = 1;
+        if (sel_ticks) {
+            if (!(held & KEY_SELECT)) { sel_ticks = 0; next_lock(); }
+            else if (++sel_ticks > RELEASE_HOLD) { sel_ticks = 0; set_lock(-1); }
+        }
+        if ((held | hit) & (KEY_L | KEY_R)) set_lock(-1);          /* taking over the camera lets go */
+    }
+    if (lock >= 0) {
+        const Billboard *t = &enemies[lock];
+        lock_dist = player_dist(t);
+        if (lock_dist > LOCK_BREAK) set_lock(-1);
+        else if (lock_dist > U(.5)) lock_yaw = bearing(t->x - (pl.x >> 8), t->z - (pl.z >> 8));
+        if (lock_ticks < 255) lock_ticks++;
+    }
+    if (lock < 0) sel_ticks = 0;
+}
+/* Shift sideways and turn so the target sits mid-screen with the player beside it. */
+static void lock_camera(void) {
+    s32 want = 0;
+    if (lock >= 0) {
+        want = lock_dist / 2 < LOCK_SIDE ? lock_dist / 2 : LOCK_SIDE;
+        u16 off = bearing(want, isqrt(lock_dist * lock_dist - want * want));
+        s32 d = (s16)(lock_yaw - lock_dir * off - cam.yaw);
+        s32 step = d / 6;
+        if (step > 1500) step = 1500;
+        if (step < -1500) step = -1500;
+        cam.yaw += step ? step : d;
+        want *= lock_dir;
+    }
+    s32 d = want - cam_side;
+    cam_side += d / 8 + (d > 0) - (d < 0);
 }
 
 /* ---- one 60 Hz step ---- */
 static void update(u32 held, u32 hit) {
     tick++;
+    update_lock(held, hit);
+
     /* camera: L and R rotate, both together flip it around */
     int l = !!(held & KEY_L), r = !!(held & KEY_R);
     if (!l && !r) chord = 0;
@@ -164,17 +298,25 @@ static void update(u32 held, u32 hit) {
         cam.yaw += turn_vel;
     }
 
-    /* movement is relative to the camera, or to where it will end up during a flip */
+    lock_camera();
+
+    /* movement is relative to the camera, or to where it will end up during a flip;
+       locked on, up runs at the target and left/right circle it */
     s32 dx, dz;
     int mx = !!(held & KEY_RIGHT) - !!(held & KEY_LEFT), mz = !!(held & KEY_UP) - !!(held & KEY_DOWN);
+    if (lock >= 0 && mz > 0 && lock_dist < LOCK_MIN) mz = 0;
     pl.moving = mx || mz;
+    u16 run = pl.facing;
     if (pl.moving) {
         static const u8 oct[3][3] = { { 5, 4, 3 }, { 6, 0, 2 }, { 7, 0, 1 } };   /* [mz+1][mx+1] */
-        pl.facing = cam.yaw + (flip ? flip_left : 0) + (oct[mz + 1][mx + 1] << 13);
+        run = (lock >= 0 ? lock_yaw : cam.yaw + (flip ? flip_left : 0)) + (oct[mz + 1][mx + 1] << 13);
+        pl.facing = run;
     }
+    if (pl.aim) pl.aim--;
+    if (lock >= 0 && (pl.aim || pl.cast || !pl.moving)) pl.facing = lock_yaw;
     if (pl.moving) {
-        dx = (RUN_SPEED >> 4) * isin(pl.facing) >> 10;
-        dz = (RUN_SPEED >> 4) * icos(pl.facing) >> 10;
+        dx = (RUN_SPEED >> 4) * isin(run) >> 10;
+        dz = (RUN_SPEED >> 4) * icos(run) >> 10;
         walk(dx, dz);
     }
     if (hit & KEY_B) pl.buffer = JUMP_BUFFER;
@@ -235,7 +377,28 @@ static void put_obj(int i, int x, int y, int w, int h, int shape, int size, int 
     o[2] = tile | prio << 10 | palbank << 12;
 }
 
+/* Lock-on marker: spins, and snaps in from twice the size when a target is picked. */
+static void reticle(void) {
+    int sx, sy;
+    s32 z = 0;
+    if (lock >= 0) z = project(&cam, enemies[lock].x, enemies[lock].y + AIM_HEIGHT, enemies[lock].z, &sx, &sy);
+    dbg.lock = lock; dbg.ret_x = z ? sx : -1; dbg.ret_y = z ? sy : -1;
+    if (!z) { put_obj(6, 240, 0, 1, 1, 0, 0, 0, 0, 0); return; }
+    s32 size = CAM_DIST * 540 / z;                 /* 256 = 32 pixels */
+    if (size > 420) size = 420;
+    if (size < 190) size = 190;
+    if (lock_ticks < 12) size += size * (12 - lock_ticks) / 12;
+    if (size > 500) size = 500;
+    s32 inv = 65536 / size;
+    u32 a = tick * 300 + (lock_ticks < 12 ? (12 - lock_ticks) * 1500 : 0);
+    s32 c = icos(a) * inv >> 14, s = isin(a) * inv >> 14;
+    oam_buf[3] = c; oam_buf[7] = s; oam_buf[11] = -s; oam_buf[15] = c;
+    put_obj(6, sx - 32, sy - 32, 64, 64, 0, 2, OBJ_RETICLE, 0, 0);
+    if (oam_buf[24] != 2 << 8) oam_buf[24] |= 3 << 8;              /* affine, double-size area */
+}
+
 static void hud(void) {
+    reticle();
     put_obj(0, 0, 0, 64, 32, 1, 3, OBJ_HUD, 0, 0);
     put_obj(1, paused ? 88 : 240, 64, 64, 32, 1, 3, OBJ_PAUSED, 0, 0);
     static const u8 pos[4][2] = { { 12, 4 }, { 85, 0 }, { 140, 6 }, { 214, 1 } };
@@ -256,8 +419,8 @@ static void set_paused(int p) {
 static void draw(void) {
     static Billboard bb[MAX_BB + 1 + MAX_SHOTS];
     int n = 0;
-    cam.x = (pl.x >> 8) - (CAM_DIST * isin(cam.yaw) >> 14);
-    cam.z = (pl.z >> 8) - (CAM_DIST * icos(cam.yaw) >> 14);
+    cam.x = (pl.x >> 8) - ((CAM_DIST * isin(cam.yaw) - cam_side * icos(cam.yaw)) >> 14);
+    cam.z = (pl.z >> 8) - ((CAM_DIST * icos(cam.yaw) + cam_side * isin(cam.yaw)) >> 14);
     cam.y = cam_base + CAM_HEIGHT;
     for (; n < num_spawns; n++) bb[n] = enemies[n];
     Billboard *me = &bb[n++];
