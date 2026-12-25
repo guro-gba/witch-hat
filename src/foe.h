@@ -11,8 +11,6 @@ typedef struct {
     u8 timer, cooldown, knives;   /* knives left in this volley */
     s8 side;                      /* strafing direction */
     u8 turn, stuck, retreat, detour;
-    /* the player's movement when the first knife was thrown */
-    s16 seen_x, seen_z, move_x, move_z, turn_cos, turn_sin;
     /* current walk: up to one corner to go round, then the goal */
     Spot via, goal;
     /* spot search, one candidate per tick */

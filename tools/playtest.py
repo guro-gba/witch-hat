@@ -221,7 +221,7 @@ def gnome():
     drops = [(b["ticks"], a["hp"] - b["hp"]) for a, b in zip(log, log[1:]) if b["hp"] < a["hp"]]
     check("each knife does 5 damage", drops and all(d == 5 for _, d in drops), hp[-1])
     throws = [t for p, t in ph[1:] if p == THROW]
-    check("two knives, a third of a second apart", all(18 <= t <= 22 for t in throws) and max(s["knives"] for s in log) == 2, throws)
+    check("two knives, a third of a second apart", all(18 <= t <= 22 for t in throws) and len(drops) >= 2 * len(throws), throws)
     waits, run = [], None
     for p, t in ph[1:]:
         if p in (STRAFE, COVER): run = (run or 0) + t
@@ -252,9 +252,9 @@ def gnome():
     f = (log[-1]["frames"] - log[0]["frames"]) / (log[-1]["ticks"] - log[0]["ticks"]) * 60
     check("frame rate in a fight", f >= 29, f"{f:.0f} fps")
 
-    def duel(turn, volleys=6):
-        """Lure him to open ground, then circle. turn: frames after the first knife to reverse, or None.
-        Returns hits by first and second knives. Reversing after each volley keeps them in the open."""
+    def duel(*turns, volleys=6):
+        """Lure him to open ground, then circle. turns: frames after the first knife to reverse at.
+        Returns hits by first and second knives. An odd number of reversals per volley keeps them in the open."""
         global e
         e = Emu(live); e.run(30); e.run(30, "UP"); s = e.state()
         for _ in range(600):                              # walk to the south-east field
@@ -268,22 +268,26 @@ def gnome():
         way, first, hits, n, was = ["RIGHT", "LEFT"], None, [0, 0], 0, e.state()
         for t in range(2400):
             e.run(1, way[0]); s = e.state()
-            if s["foe_state"] == THROW and was["foe_state"] != THROW: first = t; n += 1; got = 0
+            if s["foe_state"] == THROW and was["foe_state"] != THROW: first = t; n += 1
             if first is not None:
-                if s["hp"] < was["hp"]: hits[got if t - first < 20 or got else (t - first > 38)] += 1; got = 1
-                if t - first == turn: way.reverse()
+                if s["hp"] < was["hp"]: hits[t - first > 25] += 1
+                if t - first in turns: way.reverse()
                 if t - first == 75:
-                    if turn is None: way.reverse()
+                    if len(turns) % 2 == 0: way.reverse()
                     first = None
                     if n == volleys: break
             if s["hp"] <= 10: break                       # before the area restarts
             was = s
         return n, hits
-    n, hits = duel(None)
-    check("circling on gets hit by both knives", n >= 3 and sum(hits) >= 2 * n - 1, f"{hits} of {n}")
-    for turn in (2, 10, 18, 26):
+    n, hits = duel()
+    check("circling on gets hit by both knives", n >= 2 and hits == [n, n], f"{hits} of {n}")
+    for turn in (2, 6):
         n, hits = duel(turn)
-        check(f"reversing {turn} frames after the first knife dodges both", n >= 5 and sum(hits) == 0, f"{hits} of {n}")
+        check(f"one reversal, {turn} frames after the first knife, dodges only that one", n >= 4 and hits[0] == 0 and hits[1] >= n - 1, f"{hits} of {n}")
+    n, hits = duel(6, 26)
+    check("reversing after each knife dodges both", n >= 5 and sum(hits) == 0, f"{hits} of {n}")
+    n, hits = duel(16)
+    check("reversing 16 frames after is too late for the first knife", n >= 4 and hits[0] >= n - 1, f"{hits} of {n}")
     e = Emu(live); e.run(30); e.run(30, "UP")
     log = play(2600); low = min(s["hp"] for s in log); i = next((i for i, s in enumerate(log) if s["hp"] == 0), None)
     check("losing all health restarts the area", i is not None and log[min(i + 110, len(log) - 1)]["hp"] == 50
