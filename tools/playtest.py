@@ -280,10 +280,10 @@ def gnome():
             was = s
         return n, hits
     n, hits = duel(None)
-    check("circling on dodges the first knife but not the second", n >= 5 and hits[0] == 0 and hits[1] >= n - 1, f"{hits} of {n}")
-    for turn in (2, 10, 18):
+    check("circling on gets hit by both knives", n >= 3 and sum(hits) >= 2 * n - 1, f"{hits} of {n}")
+    for turn in (2, 10, 18, 26):
         n, hits = duel(turn)
-        check(f"reversing {turn} frames after the first knife dodges the second", n >= 5 and hits[1] == 0, f"{hits} of {n}")
+        check(f"reversing {turn} frames after the first knife dodges both", n >= 5 and sum(hits) == 0, f"{hits} of {n}")
     e = Emu(live); e.run(30); e.run(30, "UP")
     log = play(2600); low = min(s["hp"] for s in log); i = next((i for i, s in enumerate(log) if s["hp"] == 0), None)
     check("losing all health restarts the area", i is not None and log[min(i + 110, len(log) - 1)]["hp"] == 50

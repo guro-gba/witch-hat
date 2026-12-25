@@ -2,8 +2,8 @@
      cooldown: duck behind cover if some is close enough, otherwise strafe side to side
      peek:     walk to where he has a clear line within range
      aim:      stand still for a moment
-     throw:    two knives in quick succession, the first at the player and the second at
-               where she is heading, then the cooldown starts again */
+     throw:    two knives in quick succession, both aimed at where
+               the player is heading, then the cooldown starts again */
 #include "foe.h"
 #include "gfx.h"
 
@@ -183,12 +183,14 @@ static void foresee(const Foe *f, int ticks, s32 *x, s32 *z) {
     }
 }
 
-/* The first knife goes straight at her. The second goes where she was heading when the first
-   was thrown, so any change of direction after that dodges it. */
+/* Both knives go where she was heading when the first was thrown, so carrying on gets her hit
+   twice and changing direction after that throw dodges them. */
 static void throw_knife(Foe *f, s32 px, s32 py, s32 pz) {
+    int since = 0;                                 /* ticks since he read her movement */
     if (f->knives == KNIVES) read_player(f);
-    else for (int i = 0; i < 3; i++)               /* settle on the flight time */
-        foresee(f, KNIFE_GAP + dist(px - (f->x >> 8), pz - (f->z >> 8)) / (KNIFE_SPEED >> 8), &px, &pz);
+    else since = KNIFE_GAP;
+    for (int i = 0; i < 3; i++)               /* settle on the flight time */
+        foresee(f, since + dist(px - (f->x >> 8), pz - (f->z >> 8)) / (KNIFE_SPEED >> 8), &px, &pz);
     for (int i = 0; i < MAX_KNIVES; i++) {
         if (knives[i].life) continue;
         s32 dx = px - (f->x >> 8), dz = pz - (f->z >> 8), dy = py + CHEST - f->floor - HAND;
