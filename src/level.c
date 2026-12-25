@@ -33,7 +33,10 @@ const PathSeg paths[] = {
 const int num_paths = sizeof paths / sizeof *paths;
 #define E(x,z,k) {U(x),U(z),k}
 const EnemySpawn spawns[] = {
-    E(-3.5, 4.5, 0), E(4, 7, 1), E(-3, 14, 0), E(11.7, 15, 1), E(-13.5, 13, 0),
+    E(4, 7, 1),
+#ifdef MANY_ENEMIES      /* only for the lock-on cycling test: see `make test` */
+    E(-3.5, 4.5, 0), E(-3, 14, 0), E(11.7, 15, 1), E(-13.5, 13, 0),
     E(16, 6, 0), E(-8, -5, 1), E(-3, -12, 0), E(9, -9, 1), E(4, 23, 1),
+#endif
 };
 const int num_spawns = sizeof spawns / sizeof *spawns;

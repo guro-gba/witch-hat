@@ -25,6 +25,16 @@ build/gfx.o: build/gfx.c
 build/crt0.o: src/crt0.s build/gfx.h
 	$(CROSS)gcc -mcpu=arm7tdmi -c $< -o $@
 
-.PHONY: clean
+# Same game with the old crowd of enemies, for testing lock-on cycling.
+build/many.gba: build/game.elf src/level.c
+	$(CROSS)gcc $(CFLAGS) -mthumb -DMANY_ENEMIES -c src/level.c -o build/level-many.o
+	$(CROSS)gcc -mcpu=arm7tdmi -mthumb -mthumb-interwork -nostartfiles -T gba.ld -o build/many.elf $(OBJ:build/level.o=build/level-many.o) -lgcc
+	$(CROSS)objcopy -O binary build/many.elf $@
+	python3 tools/gbafix.py $@
+
+test: witch-hat.gba build/many.gba
+	python3 tools/playtest.py witch-hat.gba build/many.gba build/screens.png
+
+.PHONY: clean test
 clean:
 	rm -rf build witch-hat.gba

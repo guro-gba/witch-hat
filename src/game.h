@@ -20,6 +20,7 @@ typedef struct {
     s16 scale;         /* 256 = drawn 1:1 at the player's distance */
     s8 support;        /* box it stands on or hovers over, -1 = ground */
     u8 shadow;         /* shadow radius, 1/64 unit */
+    u8 flash;          /* draw as a white silhouette */
 } Billboard;
 
 typedef struct { s32 x, y, z; u16 yaw; } Camera;

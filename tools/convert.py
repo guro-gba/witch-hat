@@ -34,7 +34,8 @@ PATH_DARK c49c62
 SHADOW 2a7a34
 SHADOW_TOP 58a830
 MOUNT_D 08629c
-MOUNT_L 18a4d6""".replace("'", "").split("\n")]
+MOUNT_L 18a4d6
+WHITE ffffff""".replace("'", "").split("\n")]
 rgb = lambda h: tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
 pal = [(0, 0, 0)] * 256
 for i, (n, h) in enumerate(WORLD):
@@ -135,10 +136,37 @@ def reticle():
     near = sum(np.roll(p, 1, ax) + np.roll(p, -1, ax) for ax in (0, 1))[1:-1, 1:-1] > 0
     return np.where((a == 0) & near, 1, a).astype(np.uint8)
 
-oam = [("HUD", hud), ("PAUSED", text("PAUSED", 64, 32)), ("RETICLE", reticle()),
+# chunky 7x11 digits built from two-pixel strokes, like a seven-segment display
+SEG = dict(a=(0, 0, 7, 2), b=(5, 0, 2, 6), c=(5, 5, 2, 6), d=(0, 9, 7, 2), e=(0, 5, 2, 6), f=(0, 0, 2, 6), g=(0, 4, 7, 2))
+DIGITS = "abcdef bc abged abgcd fgbc afgcd afgedc abc abcdefg abcdfg".split()
+
+def outline(a):
+    p = np.pad(a, 1) > 0
+    near = sum(np.roll(np.roll(p, i, 0), j, 1) for i in (-1, 0, 1) for j in (-1, 0, 1))[1:-1, 1:-1] > 0
+    return np.where((a == 0) & near, 1, a).astype(np.uint8)
+
+def digit(n):
+    a = np.zeros((16, 16), np.uint8)
+    for s in DIGITS[n]:
+        x, y, w, h = SEG[s]
+        a[y + 1:y + 1 + h, x + 1:x + 1 + w] = 2
+    return outline(a)
+
+def ammo_icon():
+    a = np.zeros((16, 16), np.uint8)
+    for y in range(16):
+        for x in range(16):
+            d = math.hypot(x - 6.5, y - 6.5)
+            if d < 5.6: a[y, x] = 12 if d > 4.2 else 13 if d > 2.8 else 11
+    return outline(a)
+
+oam = [("HUD", hud), ("PAUSED", text("PAUSED", 64, 32)), ("RETICLE", reticle()), ("AMMO", ammo_icon()),
+       *[(f"DIGIT{n}", digit(n)) for n in range(10)],
+       ("BAR_AMMO", np.zeros((8, 32), np.uint8)), ("BAR_FOE", np.zeros((8, 32), np.uint8)),   # filled in by the game
+      
        ("CLOUD0", cloud([(2, 18, 58, 5), (8, 14, 44, 5), (16, 10, 28, 5), (24, 7, 14, 4)])),
        ("CLOUD1", cloud([(12, 18, 38, 4), (18, 15, 22, 4), (24, 12, 12, 4)]))]
-objpal = [snap(rgb(h)) for h in "000000 101018 fff4dc 5cd652 a4f47c 2890f0 78c8ff f4f4ff c8dcfc ff9c20 f05818 fff0a0".split()]
+objpal = [snap(rgb(h)) for h in "000000 101018 fff4dc 5cd652 a4f47c 2890f0 78c8ff f4f4ff c8dcfc ff9c20 f05818 fff0a0 8452fa ff89bd e83848 383848".split()]
 tiles = bytearray()
 for n, a in oam:
     defs.append((f"OBJ_{n}", 512 + len(tiles) // 32))

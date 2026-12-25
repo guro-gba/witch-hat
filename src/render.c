@@ -199,8 +199,8 @@ static void draw_box(const Box *b, s32 dist) {
 }
 
 /* Scaled sprite drawn into the page, two pixels at a time (VRAM has no byte writes). */
-static void blit(const Frame *f, int sx, int sy, s32 scale) {
-    static u8 cols[W + 2];
+static void blit(const Frame *f, int sx, int sy, s32 scale, int flash) {
+    static u8 cols[W + 2], white[128];
     if (!f->w) return;
     int dw = (f->w * scale + 128) >> 8, dh = (f->h * scale + 128) >> 8;
     if (dw < 1 || dh < 1 || dw > 500 || dh > 500) return;
@@ -214,6 +214,10 @@ static void blit(const Frame *f, int sx, int sy, s32 scale) {
     u16 *row = page + y0 * (W / 2);
     for (int j = y0; j < y1; j++, row += W / 2, v += dv) {
         const u8 *s = src + (v >> 16) * f->w;
+        if (flash) {
+            for (int k = 0; k < f->w; k++) white[k] = s[k] ? C_WHITE : 0;
+            s = white;
+        }
         int i = x0;
         if (i & 1) { u32 c = s[cols[i]]; if (c) row[i >> 1] = (row[i >> 1] & 0xff) | c << 8; i++; }
         for (; i + 1 < x1; i += 2) {
@@ -229,14 +233,14 @@ static void blit(const Frame *f, int sx, int sy, s32 scale) {
 static void draw_billboard(const Billboard *b, int is_player) {
     Vec v = to_view(b->x, b->y, b->z);
     if (is_player) {                       /* fixed distance: always 1:1 and pixel steady */
-        blit(&frames[b->frame], proj_x(&v) & ~1, proj_y(&v), 256);
+        blit(&frames[b->frame], proj_x(&v) & ~1, proj_y(&v), 256, 0);
         return;
     }
     if (v.z < (b->shadow ? U(3.8) : U(1.5)) ||   /* skip enemies crowding the camera */
          v.x > v.z || -v.x > v.z || v.y > 2 * v.z || -v.y > v.z) return;
     /* CAM_DIST / z, reusing the perspective table (FOCAL << 18) / z */
     s32 k = (persp(v.z) >> 8) * (CAM_DIST * 256 / FOCAL) >> 10;
-    blit(&frames[b->frame], proj_x(&v), proj_y(&v), (k * b->scale) >> 8);
+    blit(&frames[b->frame], proj_x(&v), proj_y(&v), (k * b->scale) >> 8, b->flash);
 }
 
 static void backdrop(void) {
