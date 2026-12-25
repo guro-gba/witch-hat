@@ -309,12 +309,12 @@ def leash():
     from_home = lambda s: ((s["x"] - 4) ** 2 + (s["z"] - 7) ** 2) ** .5
     approach(); log = play(500, lambda t, s: ["DOWN"] if s["z"] > -10 else [])    # retreat, but not too far
     s = log[-1]; check("follows her while she stays near his post", s["foe_state"] not in (IDLE, RETURN) and s["foe_z"] < 4, (s["foe_x"], s["foe_z"]))
-    log = play(1200, lambda t, s: ["RIGHT"] if s["x"] < 22 else ["DOWN"] if s["z"] > -16 else [])
+    log = play(1700, lambda t, s: ["RIGHT"] if s["x"] < 22 else ["DOWN"] if s["z"] > -23 else [])
     i = next((i for i, s in enumerate(log) if s["foe_state"] == RETURN), 0)
-    check("gives up once she is too far from it", i and 19.5 < from_home(log[i]) < 27, round(from_home(log[i]), 1))
+    check("gives up once she is too far from it", i and 29.5 < from_home(log[i]) < 34, round(from_home(log[i]), 1))
     s = log[-1]; check("walks back to exactly where he started", s["foe_state"] == IDLE and (s["foe_x"], s["foe_z"]) == (4, 7), (s["foe_x"], s["foe_z"]))
     check("throws nothing on the way back", max(s["knives"] for s in log[i + 40:]) == 0)
-    log = play(400, lambda t, s: ["UP"] if s["z"] < -4 else ["LEFT"] if s["x"] > 5 else [])
+    log = play(600, lambda t, s: ["UP"] if s["z"] < -4 else ["LEFT"] if s["x"] > 5 else [])
     check("notices her again when she comes back", any(s["foe_state"] == NOTICE for s in log))
 
 def dash():

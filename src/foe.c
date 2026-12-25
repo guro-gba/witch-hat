@@ -9,9 +9,9 @@
 #include "gfx.h"
 
 #define NOTICE_RANGE U(14)         /* further than the wand can hit him from (about 11) */
-#define FORGET_RANGE U(22)        /* from him */
-#define LEASH_RANGE U(20)         /* from his starting point: beyond this he goes home */
-#define REJOIN_RANGE U(17)        /* she has to come back this close to interrupt that */
+#define FORGET_RANGE U(33)        /* from him */
+#define LEASH_RANGE U(30)         /* from his starting point: beyond this he goes home */
+#define REJOIN_RANGE U(25)        /* she has to come back this close to interrupt that */
 #define THROW_RANGE U(9.5)
 #define NOTICE_TICKS 26
 #define AIM_TICKS 24
