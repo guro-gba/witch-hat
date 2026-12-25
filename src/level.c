@@ -44,7 +44,9 @@ const EnemySpawn spawns[] = {
 };
 #ifdef PASSIVE
 const u8 foes_passive = 1;
+const s32 start_x = 0, start_z = 0;
 #else
+const s32 start_x = 0, start_z = U(-8);
 const u8 foes_passive = 0;
 #endif
 const int num_spawns = sizeof spawns / sizeof *spawns;

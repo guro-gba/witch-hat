@@ -42,6 +42,7 @@ extern const int num_spawns;
 #define HALF U(0.35)              /* half width and height of anyone who walks */
 #define TALL U(1.6)
 #define FOE_HEALTH 24
+extern const s32 start_x, start_z;  /* where the player begins */
 extern const u8 foes_passive;     /* test builds: enemies stand still */
 
 int overlaps(const Box *b, s32 x, s32 z, s32 half);

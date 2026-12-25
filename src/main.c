@@ -274,6 +274,7 @@ static void lock_camera(void) {
 static void start_area(void) {
     for (u32 i = 0; i < sizeof pl; i++) ((u8 *)&pl)[i] = 0;
     for (int i = 0; i < MAX_SHOTS; i++) shots[i].life = shots[i].boom = 0;
+    pl.x = start_x << 8; pl.z = start_z << 8;
     pl.grounded = 1; pl.support = -1; pl.health = MAX_HEALTH;
     ammo = weapon->clip; reload = cooldown = trigger = 0;
     cam.yaw = 0; cam_base = cam_side = turn_vel = 0; flip = chord = turn_ticks = 0;

@@ -7,7 +7,7 @@
 #include "foe.h"
 #include "gfx.h"
 
-#define NOTICE_RANGE U(7)
+#define NOTICE_RANGE U(14)         /* further than the wand can hit him from (about 11) */
 #define FORGET_RANGE U(22)
 #define THROW_RANGE U(9.5)
 #define NOTICE_TICKS 26
@@ -51,7 +51,7 @@ static void place(int i) {
 void foes_init(void) {
     for (int i = 0; i < num_spawns; i++) place(i);
     for (int i = 0; i < MAX_KNIVES; i++) knives[i].life = 0;
-    for (int i = 0; i < 32; i++) trail[i].x = trail[i].z = 0;
+    for (int i = 0; i < 32; i++) { trail[i].x = start_x; trail[i].z = start_z; }
 }
 
 /* ---- walking ---- */

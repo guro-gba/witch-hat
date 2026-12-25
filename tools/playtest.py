@@ -210,12 +210,27 @@ def sight(s, box):
     return any(x0 < x < x1 and z0 < z < z1 for x, z in pts)
 BOXES = [(4, 8, 10, 14), (1.2, 3, 8.2, 9.4), (8.2, 10, 3.6, 4.8)]
 
+def distance(s): return ((s["x"] - s["foe_x"]) ** 2 + (s["z"] - s["foe_z"]) ** 2) ** .5
+def approach():
+    """Start the real game and walk up the path to fighting distance."""
+    global e
+    e = Emu(live); e.run(30)
+    while e.state()["z"] < 2.8: e.run(1, "UP")
+
 def gnome():
     global e
     e = Emu(live); e.run(150); s = e.state()
     check("player starts at 50 health, gnome unaware", s["hp"] == 50 and s["foe_state"] == IDLE and s["knives"] == 0)
-    log = play(60, lambda t, s: ["UP"] if t < 30 else [])
-    check("walking close alerts him", any(s["foe_state"] == NOTICE for s in log)); snap()
+    check("player starts well away from him", distance(s) > 15, round(distance(s), 1))
+    log = play(150, lambda t, s: ["SELECT"] if t < 3 else ["A"])
+    check("he cannot be hit from the start", log[-1]["health"] == 24 and log[-1]["foe_state"] == IDLE)
+    for name, keys in (("straight on", ["UP"]), ("from the right", ["UP", "RIGHT"])):
+        e = Emu(live); e.run(30)
+        log = play(120, lambda t, s: keys + ["A"]); i = next((i for i, s in enumerate(log) if s["foe_state"] == NOTICE), 0)
+        check(f"notices her before the wand can reach him, {name}", i and distance(log[i]) > 11.5 and log[i]["health"] == 24,
+              round(distance(log[i]), 1))
+        if name == "straight on": snap()
+    approach()
 
     log = play(700); ph = phases(log); hp = [s["hp"] for s in log]
     drops = [(b["ticks"], a["hp"] - b["hp"]) for a, b in zip(log, log[1:]) if b["hp"] < a["hp"]]
@@ -235,16 +250,12 @@ def gnome():
     fired = [a for a, b in zip(log, log[1:]) if a["foe_state"] == AIM and b["foe_state"] == THROW]
     check("comes out before throwing", fired and not any(sight(s, b) for s in fired for b in BOXES))
 
-    e = Emu(live); e.run(30)                              # hit from outside his notice range
-    log = play(90, lambda t, s: ["SELECT"] if t < 3 else ["A"] if 30 < t < 34 else [])
-    check("a hit alerts him from further away", log[-1]["health"] == 20 and log[-1]["foe_state"] != IDLE)
-
-    e = Emu(live); e.run(30)                              # in the open, away from cover: strafes
-    log = play(1200, lambda t, s: ["DOWN"] if s["z"] > -9 and t > 80 else ["UP"] if t < 25 else [])
+    approach()                                            # in the open, away from cover: strafes
+    log = play(1200, lambda t, s: ["DOWN"] if s["z"] > -9 and t > 50 else [])
     xs = [s["foe_x"] for s in log if s["foe_state"] == STRAFE]
     check("strafes side to side in the open", xs and max(xs) - min(xs) > 1.5, f"{min(xs)}..{max(xs)}"); snap()
 
-    e = Emu(live); e.run(30); e.run(30, "UP"); # circle him the whole time
+    approach() # circle him the whole time
     log = play(1500, lambda t, s: ["SELECT"] if t < 3 else ["LEFT"] if t // 200 % 2 else ["RIGHT"])
     def score(log):
         return sum(b["hp"] < a["hp"] for a, b in zip(log, log[1:])), sum(p == THROW for p, _ in phases(log))
@@ -256,7 +267,7 @@ def gnome():
         """Lure him to open ground, then circle. turns: frames after the first knife to reverse at.
         Returns hits by first and second knives. An odd number of reversals per volley keeps them in the open."""
         global e
-        e = Emu(live); e.run(30); e.run(30, "UP"); s = e.state()
+        approach(); s = e.state()
         for _ in range(600):                              # walk to the south-east field
             k = (["RIGHT"] if s["x"] < 14 else []) + (["DOWN"] if s["z"] > -9 else [])
             if not k: break
@@ -279,8 +290,8 @@ def gnome():
             if s["hp"] <= 10: break                       # before the area restarts
             was = s
         return n, hits
-    n, hits = duel()
-    check("circling on gets hit by both knives", n >= 2 and hits == [n, n], f"{hits} of {n}")
+    n, hits = duel()                                      # low health may end it before the last knife lands
+    check("circling on gets hit by both knives", n >= 2 and hits[0] == n and hits[1] >= n - 1, f"{hits} of {n}")
     for turn in (2, 6):
         n, hits = duel(turn)
         check(f"one reversal, {turn} frames after the first knife, dodges only that one", n >= 4 and hits[0] == 0 and hits[1] >= n - 1, f"{hits} of {n}")
@@ -288,10 +299,10 @@ def gnome():
     check("reversing after each knife dodges both", n >= 5 and sum(hits) == 0, f"{hits} of {n}")
     n, hits = duel(16)
     check("reversing 16 frames after is too late for the first knife", n >= 4 and hits[0] >= n - 1, f"{hits} of {n}")
-    e = Emu(live); e.run(30); e.run(30, "UP")
+    approach()
     log = play(2600); low = min(s["hp"] for s in log); i = next((i for i, s in enumerate(log) if s["hp"] == 0), None)
     check("losing all health restarts the area", i is not None and log[min(i + 110, len(log) - 1)]["hp"] == 50
-          and near(log[min(i + 110, len(log) - 1)]["z"], 0) and log[min(i + 110, len(log) - 1)]["foe_state"] == IDLE)
+          and near(log[min(i + 110, len(log) - 1)]["z"], -8) and log[min(i + 110, len(log) - 1)]["foe_state"] == IDLE)
 
 PARTS = [controls, lock_on, combat, gnome, platforms, walls]
 
