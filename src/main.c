@@ -21,6 +21,14 @@
 #define AIM_HEIGHT U(0.6)
 #define CAST_RELEASE 10
 #define CAST_LENGTH 30
+#define DASH_TICKS 16
+#define DASH_SPEED Q(0.32)
+#define DASH_EASE 6               /* slows to a run over the last ticks */
+#define DASH_SAFE 6               /* nothing can hit her this long from the start: 3 frames on screen */
+#define DASH_TAP 16               /* most ticks between the two presses */
+#define DASH_BUFFER 10            /* a double tap this early still counts */
+#define MAX_MANA 240              /* refills one point a tick: 4 seconds */
+#define DASH_MANA 120
 #define MAX_HEALTH 50
 #define HURT_TICKS 20
 #define DEATH_TICKS 90            /* fade out, then restart the area */
@@ -42,7 +50,9 @@ static struct {
     s32 x, y, z, vy;              /* Q16 */
     u16 facing;
     u8 grounded, coyote, buffer, moving, land, cast, aim, hurt, dead;
-    s16 health;
+    u8 dash, dash_buffer, dash_keys;   /* dash: ticks into it, 0 = not dashing */
+    u16 dash_yaw;
+    s16 health, mana;
     s8 support;
     s32 shadow_y;
     u32 anim;
@@ -66,7 +76,7 @@ static s16 lock_dir;              /* which shoulder: +1 puts her on the left */
 static u16 lock_yaw;              /* direction from the player to the target */
 
 /* Read by tools/playtest.py */
-typedef struct { u32 magic, ticks, frames, paused, grounded; s32 x, y, z; u32 yaw, facing, shots; s32 lock, ret_x, ret_y, ammo, reload, health, hp, foe_state, foe_x, foe_z, knives; } Debug;
+typedef struct { u32 magic, ticks, frames, paused, grounded; s32 x, y, z; u32 yaw, facing, shots; s32 lock, ret_x, ret_y, ammo, reload, health, hp, foe_state, foe_x, foe_z, knives, mana, dash; } Debug;
 EWRAM_BSS Debug dbg;
 
 static volatile u32 vblanks, keys_seen;   /* keys_seen: held at any VBlank since last read */
@@ -228,7 +238,7 @@ static void hurt(int i, int damage) {
 }
 int player_struck(s32 x, s32 y, s32 z, int damage) {
     s32 dx = x - (pl.x >> 8), dy = y - (pl.y >> 8), dz = z - (pl.z >> 8);
-    if (pl.dead || dy < 0 || dy > TALL || dx > U(1) || dx < -U(1) || dz > U(1) || dz < -U(1) ||
+    if (pl.dead || (pl.dash && pl.dash <= DASH_SAFE) || dy < 0 || dy > TALL || dx > U(1) || dx < -U(1) || dz > U(1) || dz < -U(1) ||
         dx * dx + dz * dz > U(.45) * U(.45)) return 0;
     pl.health -= damage; pl.hurt = HURT_TICKS;
     if (pl.health <= 0) { pl.health = 0; pl.dead = DEATH_TICKS; }
@@ -271,11 +281,56 @@ static void lock_camera(void) {
     cam_side += d / 8 + (d > 0) - (d < 0);
 }
 
+/* ---- dash ---- */
+/* World direction of some d-pad keys, relative to the camera or the target. Returns 0 if they cancel out. */
+static int pad_yaw(u32 keys, u16 *yaw) {
+    static const u8 oct[3][3] = { { 5, 4, 3 }, { 6, 0, 2 }, { 7, 0, 1 } };   /* [mz+1][mx+1] */
+    int mx = !!(keys & KEY_RIGHT) - !!(keys & KEY_LEFT), mz = !!(keys & KEY_UP) - !!(keys & KEY_DOWN);
+    if (lock >= 0 && mz > 0 && lock_dist < LOCK_MIN) mz = 0;
+    if (!mx && !mz) return 0;
+    *yaw = (lock >= 0 ? lock_yaw : cam.yaw + (flip ? flip_left : 0)) + (oct[mz + 1][mx + 1] << 13);
+    return 1;
+}
+/* Keys of a double tap finished on this tick, or 0. Any other direction held at the time counts too,
+   and so does one that was tapped together with the first press, as thumbs rarely hit diagonals evenly. */
+static u32 double_tap(u32 held, u32 hit) {
+    static const u16 keys[4] = { KEY_RIGHT, KEY_LEFT, KEY_UP, KEY_DOWN };   /* opposites side by side */
+    static u32 at[4];                              /* when each was last pressed */
+    u32 found = 0, before[4];
+    if (!pl.grounded) {                            /* both taps have to be on the ground */
+        for (int i = 0; i < 4; i++) at[i] = 0;
+        return 0;
+    }
+    for (int i = 0; i < 4; i++) before[i] = at[i];
+    for (int i = 0; i < 4; i++) {
+        if (!(hit & keys[i])) continue;
+        at[i] = tick; at[i ^ 1] = 0;               /* wiggling back and forth is not a double tap */
+        if (!before[i] || tick - before[i] > DASH_TAP) continue;
+        found |= keys[i];
+        for (int k = 0; k < 4; k++)
+            if ((held | hit) & keys[k] || (before[k] && before[k] - before[i] + 3 <= 6)) found |= keys[k];
+    }
+    if (found) for (int i = 0; i < 4; i++) at[i] = 0;
+    return found;
+}
+static void update_dash(u32 held, u32 hit) {
+    u32 keys = double_tap(held, hit);
+    if (keys) { pl.dash_keys = keys; pl.dash_buffer = DASH_BUFFER; }
+    if (pl.mana < MAX_MANA) pl.mana++;
+    if (pl.dash && ++pl.dash > DASH_TICKS) pl.dash = 0;
+    if ((hit & KEY_B) || pl.buffer) pl.dash_buffer = 0;            /* a jump at the same moment wins */
+    if (!pl.dash_buffer) return;
+    pl.dash_buffer--;
+    if (pl.dash || !pl.grounded || pl.mana < DASH_MANA || !pad_yaw(pl.dash_keys, &pl.dash_yaw)) return;
+    pl.dash = 1; pl.mana -= DASH_MANA;
+    pl.dash_buffer = pl.cast = pl.aim = pl.land = 0;
+}
+
 static void start_area(void) {
     for (u32 i = 0; i < sizeof pl; i++) ((u8 *)&pl)[i] = 0;
     for (int i = 0; i < MAX_SHOTS; i++) shots[i].life = shots[i].boom = 0;
     pl.x = start_x << 8; pl.z = start_z << 8;
-    pl.grounded = 1; pl.support = -1; pl.health = MAX_HEALTH;
+    pl.grounded = 1; pl.support = -1; pl.health = MAX_HEALTH; pl.mana = MAX_MANA;
     ammo = weapon->clip; reload = cooldown = trigger = 0;
     cam.yaw = 0; cam_base = cam_side = turn_vel = 0; flip = chord = turn_ticks = 0;
     lock = bar_foe = -1; lock_seen = lock_pool = sel_ticks = bar_ticks = 0;
@@ -318,24 +373,30 @@ static void update(u32 held, u32 hit) {
     /* movement is relative to the camera, or to where it will end up during a flip;
        locked on, up runs at the target and left/right circle it */
     s32 dx, dz;
-    int mx = !!(held & KEY_RIGHT) - !!(held & KEY_LEFT), mz = !!(held & KEY_UP) - !!(held & KEY_DOWN);
-    if (lock >= 0 && mz > 0 && lock_dist < LOCK_MIN) mz = 0;
-    pl.moving = mx || mz;
     u16 run = pl.facing;
-    if (pl.moving) {
-        static const u8 oct[3][3] = { { 5, 4, 3 }, { 6, 0, 2 }, { 7, 0, 1 } };   /* [mz+1][mx+1] */
-        run = (lock >= 0 ? lock_yaw : cam.yaw + (flip ? flip_left : 0)) + (oct[mz + 1][mx + 1] << 13);
-        pl.facing = run;
-    }
+    pl.moving = pad_yaw(held, &run);
+    pl.facing = run;
     if (pl.aim) pl.aim--;
     if (lock >= 0 && (pl.aim || pl.cast || !pl.moving)) pl.facing = lock_yaw;
-    if (pl.moving) {
+    update_dash(held, hit);
+    if (pl.dash) {
+        s32 speed = DASH_SPEED;
+        int late = pl.dash - (DASH_TICKS - DASH_EASE);
+        if (late > 0) speed -= (DASH_SPEED - RUN_SPEED) / DASH_EASE * late;
+        pl.facing = pl.dash_yaw;
+        s16 off = pl.dash_yaw - lock_yaw;          /* like running, stop short of a target */
+        if (lock < 0 || lock_dist >= LOCK_MIN || off > 0x2800 || off < -0x2800) {
+            dx = (speed >> 4) * isin(pl.dash_yaw) >> 11;
+            dz = (speed >> 4) * icos(pl.dash_yaw) >> 11;
+            walk(dx, dz); walk(dx, dz);            /* two half steps, to end up close to walls */
+        }
+    } else if (pl.moving) {
         dx = (RUN_SPEED >> 4) * isin(run) >> 10;
         dz = (RUN_SPEED >> 4) * icos(run) >> 10;
         walk(dx, dz);
     }
     if (hit & KEY_B) pl.buffer = JUMP_BUFFER;
-    if (pl.buffer && pl.coyote) { pl.vy = JUMP_SPEED; pl.buffer = pl.coyote = pl.land = 0; pl.grounded = 0; }
+    if (pl.buffer && pl.coyote) { pl.vy = JUMP_SPEED; pl.buffer = pl.coyote = pl.land = pl.dash = 0; pl.grounded = 0; }
     if (pl.buffer) pl.buffer--;
     if (pl.coyote) pl.coyote--;
     if (pl.vy > 0 && !(held & KEY_B)) pl.vy -= GRAVITY * (RELEASE_GRAVITY - 1);   /* let go early, jump lower */
@@ -346,7 +407,7 @@ static void update(u32 held, u32 hit) {
     if (cooldown) cooldown--;
     if (reload && !--reload) ammo = weapon->clip;
     if (hit & KEY_A) trigger = 10;
-    int ready = (trigger || held & KEY_A) && ammo && !(pl.cast && pl.cast < CAST_RELEASE);
+    int ready = (trigger || held & KEY_A) && ammo && !pl.dash && !(pl.cast && pl.cast < CAST_RELEASE);
     int still = !pl.moving && pl.grounded;
     if (trigger) trigger--;
     if (pl.cast) {
@@ -375,6 +436,7 @@ static void update(u32 held, u32 hit) {
 static int player_frame(void) {
     static u8 last = 255; static u32 start;
     int state, f, dir = ((u16)(pl.facing - cam.yaw + 0x1000)) >> 13;
+    if (pl.dash && !pl.dead) return SPR_DASH + dir * 9 + 2 + (pl.dash - 1) * 6 / DASH_TICKS;
     if (pl.hurt || pl.dead) {
         f = pl.dead ? 3 : (HURT_TICKS - pl.hurt) * 7 / HURT_TICKS;
         return SPR_HURT + dir * 7 + (f > 6 ? 6 : f);
@@ -439,23 +501,26 @@ static void gauge(int tile, int fill, int color) {     /* fill: 0..30 */
         }
 }
 
-/* Fill the player's health bar, inside the frame drawn by the converter. */
-static void health_bar(void) {
-    static s16 shown = -1;
-    int fill = (pl.health * 38 + MAX_HEALTH - 1) / MAX_HEALTH, low = pl.health * 10 <= MAX_HEALTH * 3;
-    if (fill == shown) return;
-    shown = fill;
-    for (int y = 3; y < 8; y++)
+/* Fill one of the player's bars, inside the frame drawn by the converter. top: its lighter first row. */
+static void player_bar(int y0, int fill, int top, int color) {
+    for (int y = y0; y < y0 + 5; y++)
         for (int x = 3; x < 41; x++) {
-            int c = x - 3 >= fill ? 15 : low ? 14 : y == 3 ? 4 : 3;
-            vu16 *p = (vu16 *)(0x06010000 + OBJ_HUD * 32 + (x >> 3) * 32 + (y & 7) * 4 + ((x & 7) >> 2) * 2);
+            int c = x - 3 >= fill ? 15 : y == y0 ? top : color;
+            vu16 *p = (vu16 *)(0x06010000 + (OBJ_HUD + (y >> 3) * 8 + (x >> 3)) * 32 + (y & 7) * 4 + ((x & 7) >> 2) * 2);
             int s = (x & 3) * 4;
             *p = (*p & ~(15 << s)) | c << s;
         }
 }
+static void player_bars(void) {
+    static s16 health = -1, mana = -1;
+    int fill = (pl.health * 38 + MAX_HEALTH - 1) / MAX_HEALTH, low = pl.health * 10 <= MAX_HEALTH * 3;
+    if (fill != health) player_bar(3, health = fill, low ? 14 : 4, low ? 14 : 3);
+    fill = pl.mana * 38 / MAX_MANA;                /* loses its shine while too low to dash */
+    if (fill != mana) player_bar(9, mana = fill, pl.mana >= DASH_MANA ? 6 : 5, 5);
+}
 
 static void combat_hud(void) {
-    health_bar();
+    player_bars();
     int who = -1, nx, ny;
     for (int i = 0; i < num_spawns; i++) if (foes[i].health > 0 && foes[i].state == FOE_NOTICE) who = i;
     if (who >= 0 && project(&cam, enemies[who].x, enemies[who].y + U(1.9), enemies[who].z, &nx, &ny))
@@ -567,6 +632,7 @@ int main(void) {
         dbg.x = pl.x; dbg.y = pl.y; dbg.z = pl.z; dbg.yaw = cam.yaw; dbg.facing = pl.facing;
         dbg.ammo = ammo; dbg.reload = reload; dbg.health = foes[0].health;
         dbg.hp = pl.health; dbg.foe_state = foes[0].state; dbg.foe_x = foes[0].x; dbg.foe_z = foes[0].z; dbg.knives = knives_flying();
+        dbg.mana = pl.mana; dbg.dash = pl.dash;
         dbg.shots = 0;
         for (int i = 0; i < MAX_SHOTS; i++) dbg.shots += shots[i].life != 0;
     }

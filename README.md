@@ -13,6 +13,7 @@ returns a few seconds after being defeated. Losing all 50 health restarts the ar
 | D-pad | Run in 8 directions, relative to the camera |
 | L / R | Rotate the camera left / right |
 | L + R | Flip the camera 180° |
+| D-pad, tapped twice | Dash that way: fast, briefly untouchable, no shooting. Costs half the mana, which refills in 4 seconds |
 | B | Jump (the longer you hold, the higher she goes) |
 | A | Fire, hold to keep firing (20 rounds, then an automatic reload; ammo is endless) |
 | Select | Lock on to the most centred enemy; press again for the next one |

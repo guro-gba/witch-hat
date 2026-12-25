@@ -66,7 +66,7 @@ def alloc(start, colours):
 defs = []
 DIRS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]     # clockwise, seen from the camera
 lb = alloc(32, LUNELLE.values())
-for a, n in (("idle", 16), ("move", 12), ("jump", 12), ("attack", 10), ("hurt", 7)):
+for a, n in (("idle", 16), ("move", 12), ("jump", 12), ("attack", 10), ("hurt", 7), ("dash", 9)):
     defs.append((f"SPR_{a.upper()}", len(frames)))
     for d in DIRS:
         for i in range(n):
@@ -130,7 +130,7 @@ def text(s, w, h):
     return np.where(a == 1, 2, np.where(near, 1, 0)).astype(np.uint8)
 
 hud = np.zeros((32, 64), np.uint8)
-hud[2:9, 2:42] = 1                  # health bar frame; the game fills it in
+hud[2:15, 2:42] = 1                 # health and mana bar frames; the game fills them in
 
 def cloud(blobs):
     a = np.zeros((32, 64), np.uint8)

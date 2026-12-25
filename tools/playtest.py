@@ -144,7 +144,7 @@ def combat():
         check(f"shot from {7 - s['z']:.1f} units " + ("hits" if hit else "falls short"), (s["health"] == 20) == hit and s["ammo"] == 19)
 
 def goto(x=None, z=None, jump=False, limit=240):
-    n = 0
+    e.run(18); n = 0                                      # a pause, so two legs the same way are not a double tap
     while n < limit:
         s = e.state(); k = []
         if x is not None and abs(s["x"] - x) > .15: k.append("RIGHT" if s["x"] < x else "LEFT")
@@ -304,7 +304,79 @@ def gnome():
     check("losing all health restarts the area", i is not None and log[min(i + 110, len(log) - 1)]["hp"] == 50
           and near(log[min(i + 110, len(log) - 1)]["z"], -8) and log[min(i + 110, len(log) - 1)]["foe_state"] == IDLE)
 
-PARTS = [controls, lock_on, combat, gnome, platforms, walls]
+def dash():
+    global e
+    FULL, COST, TICKS = 240, 120, 16
+    def fresh():
+        global e
+        e = Emu(rom); e.run(40)
+    def double(*keys, down=4, gap=4, stagger=0, hold=()):
+        """Two taps; with stagger, the second key of a diagonal lands that many frames late."""
+        for _ in range(2):
+            if stagger: e.run(stagger, keys[0], *hold)
+            e.run(down, *keys, *hold); e.run(gap, *hold)
+    dashed = lambda log: any(s["dash"] for s in log)
+
+    # --- directions
+    for keys, face in (("UP", 0), ("RIGHT", 2), ("DOWN", 4), ("LEFT", 6), ("UP RIGHT", 1), ("DOWN RIGHT", 3), ("DOWN LEFT", 5), ("UP LEFT", 7)):
+        for stagger in ((0, 2) if " " in keys else (0,)):
+            fresh(); double(*keys.split(), stagger=stagger); s = e.state()
+            check(f"double tap {keys.lower()} dashes that way" + (" (uneven thumb)" if stagger else ""),
+                  s["mana"] < FULL - 60 and s["facing"] >> 13 == face, s["facing"] >> 13)
+    fresh(); e.run(20, "UP"); double("RIGHT", hold=("UP",)); s = e.state()
+    check("double tap right while running up dashes diagonally", s["mana"] < 180 and s["facing"] >> 13 in (0, 1))
+
+    # --- what must not dash
+    fresh(); check("one tap does not dash", not dashed(play(40, lambda t, s: ["UP"] if t < 4 else [])))
+    fresh(); check("running does not dash", not dashed(play(60, lambda t, s: ["UP"])))
+    fresh(); check("two slow taps do not dash", not dashed(play(60, lambda t, s: ["UP"] if t < 4 or 24 < t < 30 else [])))
+    fresh(); check("tapping two different ways does not dash", not dashed(play(40, lambda t, s: ["LEFT"] if t < 4 else ["RIGHT"] if 8 < t < 12 else [])))
+    fresh(); check("wiggling back and forth does not dash", not dashed(play(60, lambda t, s: [["LEFT"], [], ["RIGHT"], []][t // 3 % 4])))
+    fresh(); e.run(8, "B"); a = e.state(); log = play(12, lambda t, s: ["UP"] if t < 3 or 6 < t < 9 else [])
+    check("no dash in the air", not a["grounded"] and not dashed(log))
+
+    # --- speed, mana
+    fresh(); two = lambda t: t % 8 < 4 and t < 16
+    log = play(24, lambda t, s: ["UP"] if two(t) else []); d = [s for s in log if s["dash"]]
+    speed = (d[-1]["z"] - d[0]["z"]) / (d[-1]["ticks"] - d[0]["ticks"]) * 60
+    check("dash is over twice as fast as running (7.2)", speed > 15, f"{speed:.1f} units/s"); snap()
+    fresh(); log = play(300, lambda t, s: ["RIGHT", "LEFT"][t // 25 % 2:][:1] if two(t % 25) else [])
+    starts = [b["ticks"] - log[0]["ticks"] for a, b in zip(log, log[1:]) if b["dash"] and not a["dash"]]
+    check("two dashes back to back, then a wait of about 2 seconds each", len(starts) >= 3 and starts[1] - starts[0] < 40
+          and 120 < starts[2] - starts[0] < 260, starts)
+    fresh(); log = play(330, lambda t, s: ["UP"] if two(t) else []); i = next(i for i, s in enumerate(log) if s["dash"])
+    check("a dash costs half the mana", FULL - COST <= log[i]["mana"] <= FULL - COST + 2, log[i]["mana"])
+    steps = [b["mana"] - a["mana"] for a, b in zip(log[i:], log[i + 1:])]
+    full = next(s["ticks"] for s in log[i:] if s["mana"] == FULL) - log[i]["ticks"]
+    check("mana refills smoothly, all of it in 4 seconds", max(steps) <= 2 and min(steps) >= 0 and 116 <= full <= 122, full)
+
+    # --- weapon
+    fresh(); log = play(100, lambda t, s: ["A"] + (["RIGHT"] if t > 50 and two(t - 51) else []))
+    during = [(a, b) for a, b in zip(log, log[1:]) if a["dash"] and b["dash"]]
+    check("cannot shoot mid-dash", during and all(b["ammo"] == a["ammo"] for a, b in during))
+    check("holding A picks up again afterwards", log[-1]["ammo"] < during[-1][1]["ammo"])
+
+    # --- lining up and then jumping the same way
+    fresh(); log = play(30, lambda t, s: ["UP"] if t < 4 else ["UP", "B"] if t > 7 else [])
+    check("tap, then forward and jump together, is just a jump", not dashed(log) and log[-1]["mana"] == FULL and max(s["y"] for s in log) > 1)
+    fresh(); log = play(40, lambda t, s: ["UP"] if 8 < t < 11 or 14 < t < 17 else ["B"] if t < 5 else [])
+    check("double tap in the air does not dash on landing", not dashed(log))
+    fresh(); log = play(60, lambda t, s: ["B"] if t < 5 else ["UP"] if t > 8 and t % 6 < 3 and not s["grounded"] else ["UP"] if t > 8 and t % 6 < 3 and t < 40 else [])
+    air = next(i for i, s in enumerate(log) if not s["grounded"]); land = next(i for i in range(air, len(log)) if log[i]["grounded"])
+    check("a tap in the air and one on the ground do not dash", not dashed(log[:land + 5]))
+
+    # --- dashing straight into the first knife: only the untouchable start of the dash can get through
+    line = ""
+    for wait in range(10, 42, 2):                         # from too early to too late, 24 ticks after he starts to aim
+        approach(); e.run(3, "SELECT"); s = e.state()
+        while s["foe_state"] != AIM: e.run(1); s = e.state()
+        log = play(46, lambda t, s: ["UP"] if wait <= t < wait + 2 or wait + 5 <= t < wait + 7 else [])
+        thrown = next(s["ticks"] for s in log if s["foe_state"] == THROW)
+        line += "x" if any(s["hp"] < log[0]["hp"] for s in log if s["ticks"] <= thrown + 21) else "."
+    check("dashing through a knife works only when well timed", line.strip("x").strip(".") == "" and 3 <= line.count(".") <= 7
+          and line[0] == line[-1] == "x", line)
+
+PARTS = [controls, lock_on, combat, gnome, dash, platforms, walls]
 
 def run(i):
     PARTS[i]()
