@@ -38,7 +38,7 @@ typedef struct {
     s32 speed;
 } Weapon;
 static const Weapon weapons[] = {
-    { 4, 20, 22, 75, 35, Q(0.30) },      /* default wand: 10.5 units range, endless ammo */
+    { 4, 20, 40, 75, 35, Q(0.30) },      /* default wand: 1.5 shots a second, 10.5 units range, endless ammo */
 };
 
 typedef struct { s32 x, y, z, vx, vy, vz; u16 yaw; u8 life, boom; } Shot;
