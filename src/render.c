@@ -233,7 +233,7 @@ static void blit(const Frame *f, int sx, int sy, s32 scale, int flash) {
 static void draw_billboard(const Billboard *b, int is_player) {
     Vec v = to_view(b->x, b->y, b->z);
     if (is_player) {                       /* fixed distance: always 1:1 and pixel steady */
-        blit(&frames[b->frame], proj_x(&v) & ~1, proj_y(&v), 256, 0);
+        blit(&frames[b->frame], proj_x(&v) & ~1, proj_y(&v), 256, b->flash);
         return;
     }
     if (v.z < (b->shadow ? U(3.8) : U(1.5)) ||   /* skip enemies crowding the camera */

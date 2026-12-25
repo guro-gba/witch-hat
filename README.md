@@ -3,8 +3,8 @@
 A 3D action platformer for the Game Boy Advance: 2D sprites in a low-poly 3D world.
 The visual target is in [docs/key-art](docs/key-art).
 
-This is an early demo: movement, lock-on and basic combat against one gnome that does not
-move or fight back. It returns a few seconds after being defeated.
+This is an early demo: movement, lock-on and combat against one knife-throwing gnome. He
+returns a few seconds after being defeated. Losing all 50 health restarts the area.
 
 ## Controls
 
@@ -37,7 +37,9 @@ Play-test with scripted button presses in mGBA:
 
 ## Code
 
-- `src/main.c`: input, movement, collision, shots, camera, HUD. Tuning values and the weapon table are at the top.
+- `src/main.c`: input, movement, shots, camera, HUD. Tuning values and the weapon table are at the top.
+- `src/foe.c`: enemy behaviour and thrown knives. Tuning values are at the top.
+- `src/world.c`: collision and line of sight, shared by the player and enemies.
 - `src/level.c`: platforms, path and enemy positions.
 - `src/render.c`: the polygon renderer. It runs from fast RAM in mode 4, at 30 fps.
 - `tools/convert.py`: turns the sprite packs into 15-colour GBA data.

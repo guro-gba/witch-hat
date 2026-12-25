@@ -13,6 +13,9 @@ const Box boxes[] = {
     /* behind the start */
     B(-5, -1, -14, -10, 0, 1.5, .2, 0),
     B(.5, 4.5, -17, -13, 0, 2.8, .25, 0),
+    /* boulders to hide behind */
+    B(1.2, 3, 8.2, 9.4, 0, 1.4, .2, 0),
+    B(8.2, 10, 3.6, 4.8, 0, 1.4, .2, 0),
     /* cliffs around the field; low ones show their grass tops */
     B(-36, -10, 26, 40, 0, 2.6, 1.2, 1),
     B(-10, 9, 29, 40, 0, 1.8, 1, 1),
@@ -39,4 +42,9 @@ const EnemySpawn spawns[] = {
     E(16, 6, 0), E(-8, -5, 1), E(-3, -12, 0), E(9, -9, 1), E(4, 23, 1),
 #endif
 };
+#ifdef PASSIVE
+const u8 foes_passive = 1;
+#else
+const u8 foes_passive = 0;
+#endif
 const int num_spawns = sizeof spawns / sizeof *spawns;

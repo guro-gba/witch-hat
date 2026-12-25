@@ -39,6 +39,19 @@ extern const int num_spawns;
 #define CAM_HEIGHT U(3.2)
 #define ARENA U(29)
 #define MAX_BB 16
+#define HALF U(0.35)              /* half width and height of anyone who walks */
+#define TALL U(1.6)
+#define FOE_HEALTH 24
+extern const u8 foes_passive;     /* test builds: enemies stand still */
+
+int overlaps(const Box *b, s32 x, s32 z, s32 half);
+int blocked(s32 x, s32 y, s32 z);
+s32 floor_below(s32 x, s32 y, s32 z, s32 half, s8 *box);
+const Box *walk_blocker(s32 ax, s32 az, s32 bx, s32 bz, s32 y);
+#define clear_walk(...) (!walk_blocker(__VA_ARGS__))
+int sees(s32 ax, s32 ay, s32 az, s32 bx, s32 by, s32 bz, s32 pad);
+u32 isqrt(u32 v);
+u16 bearing(s32 dx, s32 dz);
 
 s32 isin(u32 a);
 s32 icos(u32 a);

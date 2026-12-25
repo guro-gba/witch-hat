@@ -1,0 +1,299 @@
+/* Gnome behaviour. Once he notices the player he repeats:
+     cooldown: duck behind cover if some is close enough, otherwise strafe side to side
+     peek:     walk to where he has a clear line within range
+     aim:      stand still for a moment
+     throw:    two knives in quick succession, then the cooldown starts again */
+#include "foe.h"
+#include "gfx.h"
+
+#define NOTICE_RANGE U(7)
+#define FORGET_RANGE U(22)
+#define THROW_RANGE U(9.5)
+#define NOTICE_TICKS 26
+#define AIM_TICKS 24
+#define KNIVES 2
+#define KNIFE_GAP 20              /* 3 a second */
+#define KNIFE_COOLDOWN 90
+#define KNIFE_DAMAGE 5
+#define KNIFE_SPEED Q(0.22)
+#define KNIFE_LIFE 48             /* 10.5 units, like the default wand */
+#define WALK_SPEED Q(0.07)
+#define STRAFE_SPEED Q(0.06)
+#define COVER_REACH U(5)
+#define HAND U(0.7)               /* throwing height; also where cover has to protect him */
+#define CHEST U(0.8)
+#define TUCKED (-U(0.25))         /* sight-line padding that means his whole body is hidden */
+#define SPOT_GAP U(0.6)           /* how far spots stand off from walls */
+#define FLASH_TICKS 6
+#define DYING_TICKS 24
+#define RESPAWN_TICKS 300         /* so there is always something to test on; 0 = never */
+#define MAX_KNIVES 6
+
+Foe foes[MAX_BB];
+Billboard enemies[MAX_BB];
+static struct { s32 x, y, z, vx, vy, vz; u8 life; } knives[MAX_KNIVES];
+static u32 clock, seed = 0x2545F491;
+
+static u32 rnd(void) { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; return seed >> 8; }
+static s32 dist(s32 dx, s32 dz) { return isqrt(dx * dx + dz * dz); }
+
+static void place(int i) {
+    Foe *f = &foes[i];
+    s8 on;
+    *f = (Foe){ .x = spawns[i].x << 8, .z = spawns[i].z << 8, .health = FOE_HEALTH, .side = 1 };
+    f->floor = floor_below(spawns[i].x, U(4), spawns[i].z, 0, &on);
+    enemies[i] = (Billboard){ spawns[i].x, f->floor, spawns[i].z, f->floor, spawns[i].kind ? SPR_GNOME : SPR_MUSHROOM,
+                              U(.4), U(1.2), 336, on, 32, 0 };
+}
+void foes_init(void) {
+    for (int i = 0; i < num_spawns; i++) place(i);
+    for (int i = 0; i < MAX_KNIVES; i++) knives[i].life = 0;
+}
+
+/* ---- walking ---- */
+static int stands(const Foe *f, s32 x, s32 z) {    /* free, and still on the same level */
+    s8 on;
+    return !blocked(x, f->floor, z) && floor_below(x, f->floor + 2, z, 0, &on) == f->floor;
+}
+static int step(Foe *f, s32 dx, s32 dz) {          /* Q16; slides along walls */
+    int moved = 0;
+    if (dx && stands(f, (f->x + dx) >> 8, f->z >> 8)) { f->x += dx; moved = 1; }
+    if (dz && stands(f, f->x >> 8, (f->z + dz) >> 8)) { f->z += dz; moved = 1; }
+    return moved;
+}
+static int walk_dir(Foe *f, s32 dx, s32 dz, s32 speed) {
+    s32 d = dist(dx, dz);
+    if (d < 4) return 0;
+    return step(f, (speed >> 4) * dx / d << 4, (speed >> 4) * dz / d << 4);
+}
+/* Plan a walk to p, straight or round one corner of a box. Returns its length, or -1. */
+static s32 route(const Foe *f, const Spot *p, const Box *b, Spot *via) {
+    s32 x = f->x >> 8, z = f->z >> 8, best = -1;
+    via->ok = 0;
+    if (clear_walk(x, z, p->x, p->z, f->floor)) return dist(p->x - x, p->z - z);
+    if (!b) return -1;
+    for (int k = 0; k < 4; k++) {
+        s32 cx = k & 1 ? b->x1 + SPOT_GAP : b->x0 - SPOT_GAP, cz = k & 2 ? b->z1 + SPOT_GAP : b->z0 - SPOT_GAP;
+        if (!clear_walk(x, z, cx, cz, f->floor) || !clear_walk(cx, cz, p->x, p->z, f->floor)) continue;
+        s32 d = dist(cx - x, cz - z) + dist(p->x - cx, p->z - cz);
+        if (best < 0 || d < best) { best = d; *via = (Spot){ cx, cz, 1 }; }
+    }
+    return best;
+}
+static const Box *box_near(const Spot *p) {
+    for (int i = 0; i < num_boxes; i++)
+        if (!boxes[i].scenery && p->x > boxes[i].x0 - U(1) && p->x < boxes[i].x1 + U(1) &&
+            p->z > boxes[i].z0 - U(1) && p->z < boxes[i].z1 + U(1)) return &boxes[i];
+    return 0;
+}
+static s32 set_goal(Foe *f, const Spot *p) {
+    s32 d = p->ok ? route(f, p, box_near(p), &f->via) : -1;
+    f->goal = *p;
+    f->goal.ok = d >= 0;
+    f->stuck = 0;
+    return d;
+}
+/* Follow the current route. Returns 1 on arrival or when stuck. */
+static int follow(Foe *f) {
+    Spot *t = f->via.ok ? &f->via : &f->goal;
+    if (!t->ok) return 1;
+    s32 dx = t->x - (f->x >> 8), dz = t->z - (f->z >> 8);
+    if (dist(dx, dz) < U(.12)) { t->ok = 0; return t == &f->goal; }
+    if (!walk_dir(f, dx, dz, WALK_SPEED) && ++f->stuck > 10) { f->goal.ok = f->via.ok = 0; return 1; }
+    return 0;
+}
+
+/* Head for a corner of whatever stands between him and the player. */
+static int detour(Foe *f, s32 px, s32 pz) {
+    s32 x = f->x >> 8, z = f->z >> 8, best = -1;
+    const Box *b = walk_blocker(x, z, px, pz, f->floor);
+    if (!b) return 0;
+    for (int k = 0; k < 4; k++) {
+        Spot c = { k & 1 ? b->x1 + SPOT_GAP : b->x0 - SPOT_GAP, k & 2 ? b->z1 + SPOT_GAP : b->z0 - SPOT_GAP, 1 };
+        s32 there = dist(c.x - x, c.z - z), d = there + dist(px - c.x, pz - c.z);
+        if (there < U(.3) || !stands(f, c.x, c.z) || !clear_walk(x, z, c.x, c.z, f->floor)) continue;
+        if (best < 0 || d < best) { best = d; f->goal = c; }
+    }
+    f->via.ok = f->stuck = 0;
+    return best >= 0;
+}
+
+/* ---- finding places to hide and to throw from ---- */
+/* Tests one spot beside a nearby box each tick, and publishes the best two after a full pass. */
+static void plan(Foe *f, s32 px, s32 py, s32 pz) {
+    s32 x = f->x >> 8, z = f->z >> 8;
+    if (f->plan_point == 0)
+        while (f->plan_box < num_boxes) {
+            const Box *b = &boxes[f->plan_box];
+            if (!b->scenery && b->y0 <= f->floor && b->y1 > f->floor && x > b->x0 - U(5) && x < b->x1 + U(5) &&
+                z > b->z0 - U(5) && z < b->z1 + U(5)) break;
+            f->plan_box++;
+        }
+    if (f->plan_box >= num_boxes) {
+        f->cover = f->best_cover; f->peek = f->best_peek;
+        f->best_cover.ok = f->best_peek.ok = 0;
+        f->plan_box = f->plan_point = 0;
+        return;
+    }
+    const Box *b = &boxes[f->plan_box];
+    int side = f->plan_point >> 2, along = f->plan_point & 3;
+    if (++f->plan_point == 16) { f->plan_point = 0; f->plan_box++; }
+    s32 w = (b->x1 - b->x0) * (2 * along + 1) >> 3, d = (b->z1 - b->z0) * (2 * along + 1) >> 3;
+    Spot p = { side < 2 ? b->x0 + w : side == 2 ? b->x0 - SPOT_GAP : b->x1 + SPOT_GAP,
+               side >= 2 ? b->z0 + d : side == 0 ? b->z0 - SPOT_GAP : b->z1 + SPOT_GAP, 1 }, via;
+    if (!stands(f, p.x, p.z)) return;
+    s32 away = dist(p.x - px, p.z - pz);
+    int seen = sees(px, py + CHEST, pz, p.x, f->floor + HAND, p.z, U(.2));
+    if (seen && (away > THROW_RANGE || away < U(3))) return;
+    s32 cost = route(f, &p, b, &via);
+    if (cost < 0) return;
+    if (!seen && cost <= COVER_REACH && !sees(px, py + CHEST, pz, p.x, f->floor + HAND, p.z, TUCKED) &&
+         (!f->best_cover.ok || cost < f->cover_cost)) { f->best_cover = p; f->cover_cost = cost; }
+    if (seen && (!f->best_peek.ok || cost < f->peek_cost)) { f->best_peek = p; f->peek_cost = cost; }
+}
+
+static void throw_knife(const Foe *f, s32 px, s32 py, s32 pz) {
+    for (int i = 0; i < MAX_KNIVES; i++) {
+        if (knives[i].life) continue;
+        s32 dx = px - (f->x >> 8), dz = pz - (f->z >> 8), dy = py + CHEST - f->floor - HAND;
+        s32 d = dist(dx, dz);
+        if (d < U(1)) d = U(1);
+        knives[i].x = f->x; knives[i].z = f->z; knives[i].y = (f->floor + HAND) << 8;
+        knives[i].vx = (KNIFE_SPEED >> 4) * dx / d << 4;
+        knives[i].vz = (KNIFE_SPEED >> 4) * dz / d << 4;
+        knives[i].vy = (KNIFE_SPEED >> 4) * dy / d << 4;
+        knives[i].life = KNIFE_LIFE;
+        return;
+    }
+}
+static void start_cooldown(Foe *f) {
+    f->state = FOE_STRAFE; f->cooldown = KNIFE_COOLDOWN;
+    f->side = rnd() & 1 ? 1 : -1; f->turn = 25 + rnd() % 20;
+}
+
+static void start_peek(Foe *f) {
+    f->state = FOE_PEEK; f->goal.ok = f->via.ok = f->detour = 0; f->timer = 90;
+}
+
+static void think(Foe *f, s32 px, s32 py, s32 pz) {
+    s32 dx = px - (f->x >> 8), dz = pz - (f->z >> 8), d = dist(dx, dz);
+    s32 x = f->x >> 8, z = f->z >> 8;
+    int open = sees(px, py + CHEST, pz, x, f->floor + HAND, z, U(.2));
+    if (f->state == FOE_IDLE) {
+        if (d < NOTICE_RANGE && open) { f->state = FOE_NOTICE; f->timer = NOTICE_TICKS; }
+        return;
+    }
+    if (d > FORGET_RANGE) { f->state = FOE_IDLE; return; }
+    plan(f, px, py, pz);
+    if (f->cooldown) f->cooldown--;
+
+    switch (f->state) {
+    case FOE_NOTICE:
+        if (!--f->timer) start_peek(f);
+        break;
+    case FOE_STRAFE: {
+        if (!f->cooldown) { start_peek(f); break; }
+        if (f->cover.ok) {                         /* somewhere to hide, with time to get there? */
+            s32 cost = set_goal(f, &f->cover);
+            f->cover.ok = 0;
+            if (cost >= 0 && cost <= (f->cooldown - 10) * (WALK_SPEED >> 8) &&
+                !sees(px, py + CHEST, pz, f->goal.x, f->floor + HAND, f->goal.z, TUCKED)) { f->state = FOE_COVER; break; }
+        }
+        if (!--f->turn) { f->side = -f->side; f->turn = 25 + rnd() % 20; }
+        /* sideways, easing back to a comfortable distance */
+        s32 near = d < U(4.5) ? -1 : d > U(8.5) ? 1 : 0;
+        if (!walk_dir(f, f->side * dz + near * dx / 2, -f->side * dx + near * dz / 2, STRAFE_SPEED)) {
+            f->side = -f->side; f->turn = 25 + rnd() % 20;
+        }
+        break;
+    }
+    case FOE_COVER:
+        if (!f->cooldown) { start_peek(f); break; }
+        if (follow(f) && open) { f->state = FOE_STRAFE; f->turn = 30; }   /* flanked */
+        break;
+    case FOE_PEEK:
+        if (open && d <= THROW_RANGE) { f->state = FOE_AIM; f->timer = AIM_TICKS; f->knives = KNIVES; break; }
+        if (!(clock & 15) && f->goal.ok && !f->detour &&       /* she moved: that spot is no use any more */
+            !sees(px, py + CHEST, pz, f->goal.x, f->floor + HAND, f->goal.z, U(.2))) f->goal.ok = f->via.ok = 0;
+        if (f->goal.ok || f->via.ok) { follow(f); break; }
+        if (f->peek.ok) { s32 c = set_goal(f, &f->peek); f->peek.ok = f->detour = 0; if (c >= 0) break; }
+        if (!f->retreat && detour(f, px, pz)) { f->detour = 1; break; }
+        /* nothing better known: head for the player, or back off if she is out of view above */
+        if (!--f->timer) { f->timer = 60; f->retreat = !open && !f->retreat; }
+        if (f->retreat) { dx = -dx; dz = -dz; }
+        if (!walk_dir(f, dx, dz, WALK_SPEED)) walk_dir(f, f->side * dz, -f->side * dx, WALK_SPEED);
+        break;
+    case FOE_AIM:
+    case FOE_THROW:
+        if (--f->timer) break;
+        throw_knife(f, px, py, pz);
+        f->state = FOE_THROW; f->timer = KNIFE_GAP; f->retreat = 0;
+        if (!--f->knives) start_cooldown(f);
+        break;
+    }
+}
+
+static void update_knives(void) {
+    for (int i = 0; i < MAX_KNIVES; i++) {
+        if (!knives[i].life) continue;
+        knives[i].x += knives[i].vx; knives[i].y += knives[i].vy; knives[i].z += knives[i].vz;
+        s32 x = knives[i].x >> 8, y = knives[i].y >> 8, z = knives[i].z >> 8;
+        knives[i].life--;
+        if (y < 0 || player_struck(x, y, z, KNIFE_DAMAGE)) { knives[i].life = 0; continue; }
+        for (int b = 0; b < num_boxes; b++)
+            if (y > boxes[b].y0 && y < boxes[b].y1 && overlaps(&boxes[b], x, z, 0)) knives[i].life = 0;
+    }
+}
+
+void foes_update(s32 px, s32 py, s32 pz) {
+    clock++;
+    for (int i = 0; i < num_spawns; i++) {
+        Foe *f = &foes[i];
+        Billboard *b = &enemies[i];
+        if (f->flash) f->flash--;
+        if (f->health <= 0) {
+            if (f->dying) f->dying--;
+            else if (f->respawn && !--f->respawn) place(i);
+            continue;
+        }
+        if (foes_passive) continue;
+        s32 ox = f->x, oz = f->z;
+        think(f, px, py, pz);
+        s32 hop = 0;
+        if (f->state == FOE_NOTICE) { s32 t = NOTICE_TICKS - f->timer; hop = t * (NOTICE_TICKS - t) * U(.5) / (NOTICE_TICKS * NOTICE_TICKS / 4); }
+        else if (f->x != ox || f->z != oz) { hop = isin(clock * 3277) >> 9; if (hop < 0) hop = -hop; }   /* waddle */
+        b->x = f->x >> 8; b->z = f->z >> 8; b->y = f->floor + hop; b->shadow_y = f->floor;
+        /* crouch while aiming, spring up on the throw */
+        b->scale = f->state == FOE_AIM ? 336 - (AIM_TICKS - f->timer) * 2 : f->state == FOE_THROW && f->timer > 12 ? 360 : 336;
+    }
+    update_knives();
+}
+
+void foe_hurt(int i, int damage) {
+    Foe *f = &foes[i];
+    f->health -= damage;
+    f->flash = FLASH_TICKS;
+    if (f->health <= 0) { f->health = 0; f->dying = DYING_TICKS; f->respawn = RESPAWN_TICKS; }
+    else if (f->state == FOE_IDLE) { f->state = FOE_NOTICE; f->timer = NOTICE_TICKS; }
+}
+int foe_at(s32 x, s32 y, s32 z) {
+    for (int i = 0; i < num_spawns; i++) {
+        s32 dx = x - enemies[i].x, dz = z - enemies[i].z;
+        if (foes[i].health > 0 && y > enemies[i].y && y < enemies[i].y + U(1.4) &&
+            dx > -U(2) && dx < U(2) && dz > -U(2) && dz < U(2) && dx * dx + dz * dz < U(.6) * U(.6)) return i;
+    }
+    return -1;
+}
+int knives_flying(void) {
+    int n = 0;
+    for (int i = 0; i < MAX_KNIVES; i++) n += knives[i].life != 0;
+    return n;
+}
+int knives_draw(Billboard *out) {
+    int n = 0;
+    for (int i = 0; i < MAX_KNIVES; i++)
+        if (knives[i].life)
+            out[n++] = (Billboard){ knives[i].x >> 8, knives[i].y >> 8, knives[i].z >> 8, 0,
+                                    SPR_KNIFE + (knives[i].life >> 1 & 7), U(.2), U(.4), 340, -1, 0, 0 };
+    return n;
+}

@@ -1,4 +1,4 @@
-#include "game.h"
+#include "foe.h"
 #include "gfx.h"
 
 /* ---- tuning (per 60 Hz tick) ---- */
@@ -21,15 +21,10 @@
 #define AIM_HEIGHT U(0.6)
 #define CAST_RELEASE 10
 #define CAST_LENGTH 30
-#define HALF U(0.35)
-#define TALL U(1.6)
+#define MAX_HEALTH 50
+#define HURT_TICKS 20
+#define DEATH_TICKS 90            /* fade out, then restart the area */
 #define MAX_SHOTS 5
-#define FOE_HEALTH 24
-#define FOE_FLASH 6
-#define FOE_DYING 24              /* flicker before vanishing */
-#define FOE_RESPAWN 300           /* come back after this long, so there is always something to test on; 0 = never */
-#define FOE_RADIUS U(0.6)
-#define FOE_TALL U(1.4)
 #define BAR_TICKS 180             /* health bar stays up this long after a hit */
 
 typedef struct {
@@ -46,7 +41,8 @@ typedef struct { s32 x, y, z, vx, vy, vz; u16 yaw; u8 life, boom; } Shot;
 static struct {
     s32 x, y, z, vy;              /* Q16 */
     u16 facing;
-    u8 grounded, coyote, buffer, moving, land, cast, aim;
+    u8 grounded, coyote, buffer, moving, land, cast, aim, hurt, dead;
+    s16 health;
     s8 support;
     s32 shadow_y;
     u32 anim;
@@ -54,7 +50,6 @@ static struct {
 static Shot shots[MAX_SHOTS];
 static const Weapon *weapon = weapons;
 static u8 ammo, reload, cooldown, trigger;    /* trigger: buffered press of A */
-static struct { s16 health, respawn; u8 flash, dying; } foes[MAX_BB];
 static s8 bar_foe = -1;
 static u8 bar_ticks;
 static Camera cam;
@@ -62,7 +57,6 @@ static s32 cam_base, turn_vel, flip_left;
 static u16 turn_from;             /* camera angle when the current turn began */
 static u8 paused, flip, turn_ticks, chord;
 static u32 tick;
-static Billboard enemies[MAX_BB];
 
 static s8 lock = -1;              /* index into enemies, -1 = none */
 static u8 lock_ticks, sel_ticks;
@@ -72,13 +66,13 @@ static s16 lock_dir;              /* which shoulder: +1 puts her on the left */
 static u16 lock_yaw;              /* direction from the player to the target */
 
 /* Read by tools/playtest.py */
-typedef struct { u32 magic, ticks, frames, paused, grounded; s32 x, y, z; u32 yaw, facing, shots; s32 lock, ret_x, ret_y, ammo, reload, health; } Debug;
+typedef struct { u32 magic, ticks, frames, paused, grounded; s32 x, y, z; u32 yaw, facing, shots; s32 lock, ret_x, ret_y, ammo, reload, health, hp, foe_state, foe_x, foe_z, knives; } Debug;
 EWRAM_BSS Debug dbg;
 
 static volatile u32 vblanks, keys_seen;   /* keys_seen: held at any VBlank since last read */
 static volatile u8 flip_ready;
 static u16 dispcnt = 4 | 1 << 6 | 1 << 10 | 1 << 12;   /* mode 4, 1D OBJ, BG2, OBJ */
-#define NUM_OBJ 12
+#define NUM_OBJ 13
 static u16 oam_buf[NUM_OBJ * 4];
 static u16 sky[160];                /* DMA0 cannot read the cartridge, so keep a copy in RAM */
 
@@ -97,28 +91,7 @@ IWRAM_CODE static void irq(void) {
     IF = 1; BIOS_IF |= 1;
 }
 
-/* ---- collision ---- */
-/* Cliffs collide at their full base so there are no gaps to slip into where two meet. */
-static inline s32 lean(const Box *b) { return b->scenery ? 0 : b->taper >> 1; }
-
-static int overlaps(const Box *b, s32 x, s32 z, s32 half) {
-    s32 t = lean(b);
-    return x + half > b->x0 + t && x - half < b->x1 - t && z + half > b->z0 + t && z - half < b->z1 - t;
-}
-static int blocked(s32 x, s32 y, s32 z) {
-    if (x > ARENA || x < -ARENA || z > ARENA || z < -ARENA) return 1;
-    for (int i = 0; i < num_boxes; i++)
-        if (y < boxes[i].y1 && y + TALL > boxes[i].y0 && overlaps(&boxes[i], x, z, HALF)) return 1;
-    return 0;
-}
-/* Highest surface at or below y. */
-static s32 floor_below(s32 x, s32 y, s32 z, s32 half, s8 *box) {
-    s32 best = 0; *box = -1;
-    for (int i = 0; i < num_boxes; i++)
-        if (boxes[i].y1 <= y && boxes[i].y1 > best && overlaps(&boxes[i], x, z, half)) { best = boxes[i].y1; *box = i; }
-    return best;
-}
-
+/* ---- player movement ---- */
 static void walk(s32 dx, s32 dz) {
     s32 y = pl.y >> 8;
     if (!blocked((pl.x + dx) >> 8, y, pl.z >> 8)) pl.x += dx;
@@ -170,14 +143,6 @@ static void fire(void) {
     }
 }
 static void hurt(int i, int damage);
-static int foe_at(s32 x, s32 y, s32 z) {
-    for (int i = 0; i < num_spawns; i++) {
-        s32 dx = x - enemies[i].x, dz = z - enemies[i].z;
-        if (foes[i].health > 0 && y > enemies[i].y && y < enemies[i].y + FOE_TALL &&
-            dx > -U(2) && dx < U(2) && dz > -U(2) && dz < U(2) && dx * dx + dz * dz < FOE_RADIUS * FOE_RADIUS) return i;
-    }
-    return -1;
-}
 static void update_shots(void) {
     for (int i = 0; i < MAX_SHOTS; i++) {
         Shot *s = &shots[i];
@@ -195,19 +160,6 @@ static void update_shots(void) {
 }
 
 /* ---- lock-on ---- */
-static u32 isqrt(u32 v) {
-    u32 r = 0;
-    for (u32 b = 1u << 30; b; b >>= 2) {
-        if (v >= r + b) { v -= r + b; r = (r >> 1) + b; } else r >>= 1;
-    }
-    return r;
-}
-static u16 bearing(s32 dx, s32 dz) {               /* angle whose (sin, cos) points along (dx, dz) */
-    u16 a = 0;
-    for (int step = 0x4000; step >= 8; step >>= 1)
-        a += dx * (icos(a) >> 4) - dz * (isin(a) >> 4) > 0 ? step : -step;
-    return a;
-}
 static s32 player_dist(const Billboard *t) {
     s32 dx = t->x - (pl.x >> 8), dz = t->z - (pl.z >> 8);
     return isqrt(dx * dx + dz * dz);
@@ -268,22 +220,19 @@ static void next_lock(void) {
     set_lock(i);
 }
 static void hurt(int i, int damage) {
-    foes[i].health -= damage;
-    foes[i].flash = FOE_FLASH;
+    foe_hurt(i, damage);
     bar_foe = i; bar_ticks = BAR_TICKS;
     if (foes[i].health > 0) return;
-    foes[i].health = 0; foes[i].dying = FOE_DYING; foes[i].respawn = FOE_RESPAWN;
     bar_ticks = 30;
     if (lock == i) set_lock(find_target(1 << i));  /* on to the next one, if any */
 }
-static void update_foes(void) {
-    if (bar_ticks) bar_ticks--;
-    for (int i = 0; i < num_spawns; i++) {
-        if (foes[i].flash) foes[i].flash--;
-        if (foes[i].health > 0) continue;
-        if (foes[i].dying) foes[i].dying--;
-        else if (foes[i].respawn && !--foes[i].respawn) foes[i].health = FOE_HEALTH;
-    }
+int player_struck(s32 x, s32 y, s32 z, int damage) {
+    s32 dx = x - (pl.x >> 8), dy = y - (pl.y >> 8), dz = z - (pl.z >> 8);
+    if (pl.dead || dy < 0 || dy > TALL || dx > U(1) || dx < -U(1) || dz > U(1) || dz < -U(1) ||
+        dx * dx + dz * dz > U(.45) * U(.45)) return 0;
+    pl.health -= damage; pl.hurt = HURT_TICKS;
+    if (pl.health <= 0) { pl.health = 0; pl.dead = DEATH_TICKS; }
+    return 1;
 }
 static void update_lock(u32 held, u32 hit) {
     if (lock < 0) {
@@ -322,9 +271,23 @@ static void lock_camera(void) {
     cam_side += d / 8 + (d > 0) - (d < 0);
 }
 
+static void start_area(void) {
+    for (u32 i = 0; i < sizeof pl; i++) ((u8 *)&pl)[i] = 0;
+    for (int i = 0; i < MAX_SHOTS; i++) shots[i].life = shots[i].boom = 0;
+    pl.grounded = 1; pl.support = -1; pl.health = MAX_HEALTH;
+    ammo = weapon->clip; reload = cooldown = trigger = 0;
+    cam.yaw = 0; cam_base = cam_side = turn_vel = 0; flip = chord = turn_ticks = 0;
+    lock = bar_foe = -1; lock_seen = lock_pool = sel_ticks = bar_ticks = 0;
+    foes_init();
+}
+
 /* ---- one 60 Hz step ---- */
 static void update(u32 held, u32 hit) {
     tick++;
+    if (pl.dead) {
+        held = hit = 0;
+        if (!--pl.dead) { start_area(); return; }
+    }
     update_lock(held, hit);
 
     /* camera: L and R rotate, both together flip it around */
@@ -391,7 +354,9 @@ static void update(u32 held, u32 hit) {
     }
     if (ready && still && cooldown < CAST_RELEASE) { pl.cast = 1; trigger = 0; }
     else if (ready && !still && !cooldown) { fire(); pl.cast = 0; trigger = 0; }
-    update_foes();
+    if (bar_ticks) bar_ticks--;
+    if (pl.hurt) pl.hurt--;
+    foes_update(pl.x >> 8, pl.y >> 8, pl.z >> 8);
     update_shots();
     pl.anim++;
 
@@ -409,6 +374,10 @@ static void update(u32 held, u32 hit) {
 static int player_frame(void) {
     static u8 last = 255; static u32 start;
     int state, f, dir = ((u16)(pl.facing - cam.yaw + 0x1000)) >> 13;
+    if (pl.hurt || pl.dead) {
+        f = pl.dead ? 3 : (HURT_TICKS - pl.hurt) * 7 / HURT_TICKS;
+        return SPR_HURT + dir * 7 + (f > 6 ? 6 : f);
+    }
     if (!pl.grounded && !pl.coyote) state = 2;
     else if (pl.cast) state = 3;
     else if (pl.moving) state = 1;
@@ -469,7 +438,28 @@ static void gauge(int tile, int fill, int color) {     /* fill: 0..30 */
         }
 }
 
+/* Fill the player's health bar, inside the frame drawn by the converter. */
+static void health_bar(void) {
+    static s16 shown = -1;
+    int fill = (pl.health * 38 + MAX_HEALTH - 1) / MAX_HEALTH, low = pl.health * 10 <= MAX_HEALTH * 3;
+    if (fill == shown) return;
+    shown = fill;
+    for (int y = 3; y < 8; y++)
+        for (int x = 3; x < 41; x++) {
+            int c = x - 3 >= fill ? 15 : low ? 14 : y == 3 ? 4 : 3;
+            vu16 *p = (vu16 *)(0x06010000 + OBJ_HUD * 32 + (x >> 3) * 32 + (y & 7) * 4 + ((x & 7) >> 2) * 2);
+            int s = (x & 3) * 4;
+            *p = (*p & ~(15 << s)) | c << s;
+        }
+}
+
 static void combat_hud(void) {
+    health_bar();
+    int who = -1, nx, ny;
+    for (int i = 0; i < num_spawns; i++) if (foes[i].health > 0 && foes[i].state == FOE_NOTICE) who = i;
+    if (who >= 0 && project(&cam, enemies[who].x, enemies[who].y + U(1.9), enemies[who].z, &nx, &ny))
+        put_obj(12, nx - 8, ny - 14, 16, 16, 0, 1, OBJ_NOTICE, 0, 0);
+    else put_obj(12, 240, 0, 16, 16, 0, 1, 0, 0, 0);
     static s16 shown_reload = -1, shown_health = -1;
     int bank = reload ? 2 : 0;                     /* red digits while reloading */
     put_obj(7, 194, 142, 16, 16, 0, 1, OBJ_AMMO, 0, 0);
@@ -509,7 +499,7 @@ static void set_paused(int p) {
 }
 
 static void draw(void) {
-    static Billboard bb[MAX_BB + 1 + MAX_SHOTS];
+    static Billboard bb[MAX_BB + 1 + MAX_SHOTS + 6];
     int n = 0;
     cam.x = (pl.x >> 8) - ((CAM_DIST * isin(cam.yaw) - cam_side * icos(cam.yaw)) >> 14);
     cam.z = (pl.z >> 8) - ((CAM_DIST * icos(cam.yaw) + cam_side * isin(cam.yaw)) >> 14);
@@ -520,7 +510,8 @@ static void draw(void) {
         bb[n++].flash = foes[i].flash || foes[i].dying;
     }
     Billboard *me = &bb[n++];
-    *me = (Billboard){ pl.x >> 8, pl.y >> 8, pl.z >> 8, pl.shadow_y, player_frame(), U(.3), U(1.7), 256, pl.support, 38, 0 };
+    *me = (Billboard){ pl.x >> 8, pl.y >> 8, pl.z >> 8, pl.shadow_y, player_frame(), U(.3), U(1.7), 256, pl.support, 38,
+                        pl.hurt > HURT_TICKS - 5 };
     for (int i = 0; i < MAX_SHOTS; i++) {
         const Shot *s = &shots[i];
         if (!s->life && !s->boom) continue;
@@ -528,9 +519,14 @@ static void draw(void) {
         f = s->boom ? SPR_IMPACT + (s->boom * 18 / 60) % 12 : SPR_COMET + dir * 8 + (s->life * 18 / 60) % 8;
         bb[n++] = (Billboard){ s->x >> 8, s->y >> 8, s->z >> 8, 0, f, U(.2), U(.4), s->boom ? 150 : 256, -1, 0, 0 };
     }
+    n += knives_draw(bb + n);
     while (flip_ready) ;                           /* previous frame not on screen yet */
     hud();
     render_scene((u16 *)(dispcnt & 1 << 4 ? 0x06000000 : 0x0600A000), &cam, bb, n, me);
+    if (!paused) {                                 /* fade out when defeated */
+        BLDCNT = pl.dead ? 3 << 6 | 1 << 2 | 1 << 4 | 1 << 5 : 0;
+        BLDY = pl.dead ? (DEATH_TICKS - pl.dead) * 16 / DEATH_TICKS : 0;
+    }
     flip_ready = 1;
     dbg.frames++;
 }
@@ -547,14 +543,7 @@ int main(void) {
     for (int i = 0; i < 160; i++) sky[i] = sky_grad[i];
     BG2CNT = 2;
 
-    for (int i = 0; i < num_spawns; i++) {
-        s8 on; s32 y = floor_below(spawns[i].x, U(4), spawns[i].z, 0, &on);
-        enemies[i] = (Billboard){ spawns[i].x, y, spawns[i].z, y, spawns[i].kind ? SPR_GNOME : SPR_MUSHROOM,
-                                  U(.4), U(1.2), 336, on, 32, 0 };
-        foes[i].health = FOE_HEALTH;
-    }
-    pl.grounded = 1; pl.support = -1;
-    ammo = weapon->clip;
+    start_area();
     dbg.magic = 0x57495443;
 
     IRQ_VECTOR = irq;
@@ -576,6 +565,7 @@ int main(void) {
         dbg.ticks = tick; dbg.paused = paused; dbg.grounded = pl.grounded;
         dbg.x = pl.x; dbg.y = pl.y; dbg.z = pl.z; dbg.yaw = cam.yaw; dbg.facing = pl.facing;
         dbg.ammo = ammo; dbg.reload = reload; dbg.health = foes[0].health;
+        dbg.hp = pl.health; dbg.foe_state = foes[0].state; dbg.foe_x = foes[0].x; dbg.foe_z = foes[0].z; dbg.knives = knives_flying();
         dbg.shots = 0;
         for (int i = 0; i < MAX_SHOTS; i++) dbg.shots += shots[i].life != 0;
     }

@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Drive the ROM with button presses and check the controls. Run it with `make test`.
-Usage: playtest.py ROM MANY_ENEMIES_ROM [SCREENSHOT.png]
+Usage: playtest.py ROM PASSIVE_ROM MANY_ENEMIES_ROM [SCREENSHOT.png]
 The parts are independent and run side by side, one emulator each.
 Needs the libretro mGBA core (apt install libretro-mgba)."""
 import sys
 from concurrent.futures import ProcessPoolExecutor
 from emu import Emu, sheet
 
-rom, many = sys.argv[1:3]
+live, rom, many = sys.argv[1:4]      # rom: the gnome stands still, for tests he would disturb
 e, shots, results = None, [], []
 
 def check(name, ok, info=""):
@@ -190,7 +190,74 @@ def walls():
     fps = (b["frames"] - a["frames"]) / (b["ticks"] - a["ticks"]) * 60
     check("frame rate", fps >= 29, f"{fps:.0f} fps")
 
-PARTS = [controls, lock_on, combat, platforms, walls]
+IDLE, NOTICE, STRAFE, COVER, PEEK, AIM, THROW = range(7)
+
+def play(frames, keys=lambda t, s: []):
+    """Run frame by frame; returns every state."""
+    log = [e.state()]
+    for t in range(frames): e.run(1, *keys(t, log[-1])); log.append(e.state())
+    return log
+def phases(log):
+    """[(state, ticks spent)], leaving out the unfinished last one."""
+    out, start = [], log[0]
+    for a, b in zip(log, log[1:]):
+        if a["foe_state"] != b["foe_state"]: out.append((a["foe_state"], b["ticks"] - start["ticks"])); start = b
+    return out
+def sight(s, box):
+    """Does the straight line between player and gnome cross the box?"""
+    x0, x1, z0, z1 = box
+    pts = ((s["x"] + (s["foe_x"] - s["x"]) * i / 200, s["z"] + (s["foe_z"] - s["z"]) * i / 200) for i in range(201))
+    return any(x0 < x < x1 and z0 < z < z1 for x, z in pts)
+BOXES = [(4, 8, 10, 14), (1.2, 3, 8.2, 9.4), (8.2, 10, 3.6, 4.8)]
+
+def gnome():
+    global e
+    e = Emu(live); e.run(150); s = e.state()
+    check("player starts at 50 health, gnome unaware", s["hp"] == 50 and s["foe_state"] == IDLE and s["knives"] == 0)
+    log = play(60, lambda t, s: ["UP"] if t < 30 else [])
+    check("walking close alerts him", any(s["foe_state"] == NOTICE for s in log)); snap()
+
+    log = play(700); ph = phases(log); hp = [s["hp"] for s in log]
+    drops = [(b["ticks"], a["hp"] - b["hp"]) for a, b in zip(log, log[1:]) if b["hp"] < a["hp"]]
+    check("each knife does 5 damage", drops and all(d == 5 for _, d in drops), hp[-1])
+    throws = [t for p, t in ph[1:] if p == THROW]
+    check("two knives, a third of a second apart", all(18 <= t <= 22 for t in throws) and max(s["knives"] for s in log) == 2, throws)
+    waits, run = [], None
+    for p, t in ph[1:]:
+        if p in (STRAFE, COVER): run = (run or 0) + t
+        elif run is not None: waits.append(run); run = None
+    check("cooldown of 1.5 seconds", waits and all(88 <= w <= 93 for w in waits), waits)
+    check("pauses before throwing", all(22 <= t <= 26 for p, t in ph[1:] if p == AIM))
+    aim = [(a, b) for a, b in zip(log, log[1:]) if a["foe_state"] == b["foe_state"] == AIM]
+    check("stands still during the pause", aim and all((a["foe_x"], a["foe_z"]) == (b["foe_x"], b["foe_z"]) for a, b in aim))
+    ends = [a for a, b in zip(log, log[1:]) if a["foe_state"] == COVER and b["foe_state"] == PEEK]
+    check("spends the cooldown behind cover when it can", ends and all(any(sight(s, b) for b in BOXES) for s in ends), len(ends))
+    fired = [a for a, b in zip(log, log[1:]) if a["foe_state"] == AIM and b["foe_state"] == THROW]
+    check("comes out before throwing", fired and not any(sight(s, b) for s in fired for b in BOXES))
+
+    e = Emu(live); e.run(30)                              # hit from outside his notice range
+    log = play(90, lambda t, s: ["SELECT"] if t < 3 else ["A"] if 30 < t < 34 else [])
+    check("a hit alerts him from further away", log[-1]["health"] == 20 and log[-1]["foe_state"] != IDLE)
+
+    e = Emu(live); e.run(30)                              # in the open, away from cover: strafes
+    log = play(1200, lambda t, s: ["DOWN"] if s["z"] > -9 and t > 80 else ["UP"] if t < 25 else [])
+    xs = [s["foe_x"] for s in log if s["foe_state"] == STRAFE]
+    check("strafes side to side in the open", xs and max(xs) - min(xs) > 1.5, f"{min(xs)}..{max(xs)}"); snap()
+
+    e = Emu(live); e.run(30); e.run(30, "UP"); hurt = 0; volleys = 0   # circle him the whole time
+    log = play(1500, lambda t, s: ["SELECT"] if t < 3 else ["LEFT"] if t // 200 % 2 else ["RIGHT"])
+    volleys = sum(p == THROW for p, _ in phases(log)); hits = sum(b["hp"] < a["hp"] for a, b in zip(log, log[1:]))
+    check("constant strafing dodges most knives", volleys >= 5 and hits <= volleys, f"{hits} hits from {volleys * 2} knives")
+    slow = [t for p, t in phases(log) if p == PEEK]; check("finds a throwing spot promptly, even while circled", max(slow or [0]) < 150, slow)
+    f = (log[-1]["frames"] - log[0]["frames"]) / (log[-1]["ticks"] - log[0]["ticks"]) * 60
+    check("frame rate in a fight", f >= 29, f"{f:.0f} fps")
+
+    e = Emu(live); e.run(30); e.run(30, "UP")
+    log = play(2600); low = min(s["hp"] for s in log); i = next((i for i, s in enumerate(log) if s["hp"] == 0), None)
+    check("losing all health restarts the area", i is not None and log[min(i + 110, len(log) - 1)]["hp"] == 50
+          and near(log[min(i + 110, len(log) - 1)]["z"], 0) and log[min(i + 110, len(log) - 1)]["foe_state"] == IDLE)
+
+PARTS = [controls, lock_on, combat, gnome, platforms, walls]
 
 def run(i):
     PARTS[i]()
@@ -205,5 +272,5 @@ if __name__ == "__main__":
             for ok, name, info in res: print("  ok   " if ok else "  FAIL ", name, info)
             failed += sum(not r[0] for r in res); pictures += pics
     print(f"{failed} failed" if failed else "all passed")
-    if len(sys.argv) > 3: sheet(pictures, 4, sys.argv[3])
+    if len(sys.argv) > 4: sheet(pictures, 4, sys.argv[4])
     sys.exit(bool(failed))

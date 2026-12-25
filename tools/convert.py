@@ -66,7 +66,7 @@ def alloc(start, colours):
 defs = []
 DIRS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]     # clockwise, seen from the camera
 lb = alloc(32, LUNELLE.values())
-for a, n in (("idle", 16), ("move", 12), ("jump", 12), ("attack", 10)):
+for a, n in (("idle", 16), ("move", 12), ("jump", 12), ("attack", 10), ("hurt", 7)):
     defs.append((f"SPR_{a.upper()}", len(frames)))
     for d in DIRS:
         for i in range(n):
@@ -93,6 +93,25 @@ for name, num, base in (("MUSHROOM", 3, 48), ("GNOME", 44, 64)):
     defs.append((f"SPR_{name}", len(frames)))
     add(im, cmap, alloc(base, cmap.values()), 16, int(np.where(m.any(1))[0].max()) + 1)
 
+# thrown knife, spinning through eight angles (original art)
+KNIFE = [rgb(h) for h in ("201820", "f0f4fc", "a8b4c8", "8a4a28")]
+kb = alloc(96, [snap(c) for c in KNIFE])
+defs.append(("SPR_KNIFE", len(frames)))
+for i in range(8):
+    im = np.zeros((20, 20, 4), np.uint8)
+    c, s = math.cos(i * math.pi / 4), math.sin(i * math.pi / 4)
+    for y in range(20):
+        for x in range(20):
+            u, v = (x - 9.5) * c + (y - 9.5) * s, (y - 9.5) * c - (x - 9.5) * s
+            tip = 1.8 if u < 5 else 1.8 - (u - 5) * .55
+            k = 3 if -7.5 < u < -2 and abs(v) < 1.3 else 0 if -2 <= u < -.6 and abs(v) < 2.8 else \
+                (1 if v < 0 else 2) if -.6 <= u < 8.3 and abs(v) < tip else None
+            if k is not None: im[y, x] = (*KNIFE[k], 255)
+    m = np.pad(im[..., 3] > 0, 1)
+    edge = (np.roll(m, 1, 0) | np.roll(m, -1, 0) | np.roll(m, 1, 1) | np.roll(m, -1, 1))[1:-1, 1:-1] & (im[..., 3] == 0)
+    im[edge] = (*KNIFE[0], 255)
+    add(im, {c: snap(c) for c in KNIFE}, kb, 10, 10)
+
 # ---- hardware sprites: HUD, labels, clouds (original art, 4bpp)
 FONT = {"A": "01110 10001 10001 11111 10001 10001 10001", "D": "11110 10001 10001 10001 10001 10001 11110",
         "E": "11111 10000 10000 11110 10000 10000 11111", "P": "11110 10001 10001 11110 10000 10000 10000",
@@ -111,10 +130,7 @@ def text(s, w, h):
     return np.where(a == 1, 2, np.where(near, 1, 0)).astype(np.uint8)
 
 hud = np.zeros((32, 64), np.uint8)
-for y, c in ((2, 3), (8, 5)):
-    hud[y:y + 7, 2:42] = 1
-    hud[y + 1:y + 6, 3:41] = c; hud[y + 1, 3:41] = c + 1
-hud[8, 2:42] = 1
+hud[2:9, 2:42] = 1                  # health bar frame; the game fills it in
 
 def cloud(blobs):
     a = np.zeros((32, 64), np.uint8)
@@ -160,7 +176,13 @@ def ammo_icon():
             if d < 5.6: a[y, x] = 12 if d > 4.2 else 13 if d > 2.8 else 11
     return outline(a)
 
-oam = [("HUD", hud), ("PAUSED", text("PAUSED", 64, 32)), ("RETICLE", reticle()), ("AMMO", ammo_icon()),
+def notice():
+    a = np.zeros((16, 16), np.uint8)
+    a[1:9, 6:9] = 9; a[1:9, 6] = 11; a[8, 6:9] = 0; a[7, 6] = 0; a[7, 8] = 0
+    a[10:13, 6:9] = 9
+    return outline(a)
+
+oam = [("HUD", hud), ("PAUSED", text("PAUSED", 64, 32)), ("RETICLE", reticle()), ("NOTICE", notice()), ("AMMO", ammo_icon()),
        *[(f"DIGIT{n}", digit(n)) for n in range(10)],
        ("BAR_AMMO", np.zeros((8, 32), np.uint8)), ("BAR_FOE", np.zeros((8, 32), np.uint8)),   # filled in by the game
       
