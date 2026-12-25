@@ -190,7 +190,7 @@ def walls():
     fps = (b["frames"] - a["frames"]) / (b["ticks"] - a["ticks"]) * 60
     check("frame rate", fps >= 29, f"{fps:.0f} fps")
 
-IDLE, NOTICE, STRAFE, COVER, PEEK, AIM, THROW = range(7)
+IDLE, NOTICE, STRAFE, COVER, PEEK, AIM, THROW, RETURN = range(8)
 
 def play(frames, keys=lambda t, s: []):
     """Run frame by frame; returns every state."""
@@ -269,7 +269,7 @@ def gnome():
         global e
         approach(); s = e.state()
         for _ in range(600):                              # walk to the south-east field
-            k = (["RIGHT"] if s["x"] < 14 else []) + (["DOWN"] if s["z"] > -9 else [])
+            k = (["RIGHT"] if s["x"] < 12 else []) + (["DOWN"] if s["z"] > -8 else [])
             if not k: break
             e.run(1, *k); s = e.state()
         for _ in range(600):                              # let him catch up, and finish a volley
@@ -304,9 +304,22 @@ def gnome():
     check("losing all health restarts the area", i is not None and log[min(i + 110, len(log) - 1)]["hp"] == 50
           and near(log[min(i + 110, len(log) - 1)]["z"], -8) and log[min(i + 110, len(log) - 1)]["foe_state"] == IDLE)
 
+def leash():
+    global e
+    from_home = lambda s: ((s["x"] - 4) ** 2 + (s["z"] - 7) ** 2) ** .5
+    approach(); log = play(500, lambda t, s: ["DOWN"] if s["z"] > -10 else [])    # retreat, but not too far
+    s = log[-1]; check("follows her while she stays near his post", s["foe_state"] not in (IDLE, RETURN) and s["foe_z"] < 4, (s["foe_x"], s["foe_z"]))
+    log = play(1200, lambda t, s: ["RIGHT"] if s["x"] < 22 else ["DOWN"] if s["z"] > -16 else [])
+    i = next((i for i, s in enumerate(log) if s["foe_state"] == RETURN), 0)
+    check("gives up once she is too far from it", i and 19.5 < from_home(log[i]) < 27, round(from_home(log[i]), 1))
+    s = log[-1]; check("walks back to exactly where he started", s["foe_state"] == IDLE and (s["foe_x"], s["foe_z"]) == (4, 7), (s["foe_x"], s["foe_z"]))
+    check("throws nothing on the way back", max(s["knives"] for s in log[i + 40:]) == 0)
+    log = play(400, lambda t, s: ["UP"] if s["z"] < -4 else ["LEFT"] if s["x"] > 5 else [])
+    check("notices her again when she comes back", any(s["foe_state"] == NOTICE for s in log))
+
 def dash():
     global e
-    FULL, COST, TICKS = 240, 120, 16
+    FULL, COST = 600, 300
     def fresh():
         global e
         e = Emu(rom); e.run(40)
@@ -324,7 +337,7 @@ def dash():
             check(f"double tap {keys.lower()} dashes that way" + (" (uneven thumb)" if stagger else ""),
                   s["mana"] < FULL - 60 and s["facing"] >> 13 == face, s["facing"] >> 13)
     fresh(); e.run(20, "UP"); double("RIGHT", hold=("UP",)); s = e.state()
-    check("double tap right while running up dashes diagonally", s["mana"] < 180 and s["facing"] >> 13 in (0, 1))
+    check("double tap right while running up dashes diagonally", s["mana"] < FULL - 60 and s["facing"] >> 13 in (0, 1))
 
     # --- what must not dash
     fresh(); check("one tap does not dash", not dashed(play(40, lambda t, s: ["UP"] if t < 4 else [])))
@@ -340,15 +353,15 @@ def dash():
     log = play(24, lambda t, s: ["UP"] if two(t) else []); d = [s for s in log if s["dash"]]
     speed = (d[-1]["z"] - d[0]["z"]) / (d[-1]["ticks"] - d[0]["ticks"]) * 60
     check("dash is over twice as fast as running (7.2)", speed > 15, f"{speed:.1f} units/s"); snap()
-    fresh(); log = play(300, lambda t, s: ["RIGHT", "LEFT"][t // 25 % 2:][:1] if two(t % 25) else [])
+    fresh(); log = play(700, lambda t, s: ["RIGHT", "LEFT"][t // 25 % 2:][:1] if two(t % 25) else [])
     starts = [b["ticks"] - log[0]["ticks"] for a, b in zip(log, log[1:]) if b["dash"] and not a["dash"]]
-    check("two dashes back to back, then a wait of about 2 seconds each", len(starts) >= 3 and starts[1] - starts[0] < 40
-          and 120 < starts[2] - starts[0] < 260, starts)
-    fresh(); log = play(330, lambda t, s: ["UP"] if two(t) else []); i = next(i for i, s in enumerate(log) if s["dash"])
+    check("two dashes back to back, then a wait of about 5 seconds each", len(starts) >= 3 and starts[1] - starts[0] < 40
+          and 260 < starts[2] - starts[0] < 360, starts)
+    fresh(); log = play(400, lambda t, s: ["UP"] if two(t) else []); i = next(i for i, s in enumerate(log) if s["dash"])
     check("a dash costs half the mana", FULL - COST <= log[i]["mana"] <= FULL - COST + 2, log[i]["mana"])
     steps = [b["mana"] - a["mana"] for a, b in zip(log[i:], log[i + 1:])]
     full = next(s["ticks"] for s in log[i:] if s["mana"] == FULL) - log[i]["ticks"]
-    check("mana refills smoothly, all of it in 4 seconds", max(steps) <= 2 and min(steps) >= 0 and 116 <= full <= 122, full)
+    check("mana refills smoothly, all of it in 10 seconds", max(steps) <= 2 and min(steps) >= 0 and 296 <= full <= 302, full)
 
     # --- weapon
     fresh(); log = play(100, lambda t, s: ["A"] + (["RIGHT"] if t > 50 and two(t - 51) else []))
@@ -376,7 +389,7 @@ def dash():
     check("dashing through a knife works only when well timed", line.strip("x").strip(".") == "" and 3 <= line.count(".") <= 7
           and line[0] == line[-1] == "x", line)
 
-PARTS = [controls, lock_on, combat, gnome, dash, platforms, walls]
+PARTS = [controls, lock_on, combat, gnome, leash, dash, platforms, walls]
 
 def run(i):
     PARTS[i]()

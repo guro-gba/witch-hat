@@ -2,13 +2,16 @@
      cooldown: duck behind cover if some is close enough, otherwise strafe side to side
      peek:     walk to where he has a clear line within range
      aim:      stand still for a moment
+     return:   once she is too far from where he started, walk back there and forget her
      throw:    two knives in quick succession, both aimed at where
                the player is heading, then the cooldown starts again */
 #include "foe.h"
 #include "gfx.h"
 
 #define NOTICE_RANGE U(14)         /* further than the wand can hit him from (about 11) */
-#define FORGET_RANGE U(22)
+#define FORGET_RANGE U(22)        /* from him */
+#define LEASH_RANGE U(20)         /* from his starting point: beyond this he goes home */
+#define REJOIN_RANGE U(17)        /* she has to come back this close to interrupt that */
 #define THROW_RANGE U(9.5)
 #define NOTICE_TICKS 26
 #define AIM_TICKS 24
@@ -212,6 +215,25 @@ static void start_peek(Foe *f) {
     f->state = FOE_PEEK; f->goal.ok = f->via.ok = f->detour = 0; f->timer = 90;
 }
 
+/* How far is she from where he started? */
+static s32 from_home(const Foe *f, s32 px, s32 pz) {
+    const EnemySpawn *s = &spawns[f - foes];
+    return dist(px - s->x, pz - s->z);
+}
+static void go_home(Foe *f) {
+    const EnemySpawn *s = &spawns[f - foes];
+    if (f->goal.ok) {
+        if (!follow(f)) return;
+        if (dist(s->x - (f->x >> 8), s->z - (f->z >> 8)) < U(.2)) {
+            f->x = s->x << 8; f->z = s->z << 8; f->state = FOE_IDLE;
+            return;
+        }
+    }
+    f->via.ok = 0; f->stuck = 0;
+    if (clear_walk(f->x >> 8, f->z >> 8, s->x, s->z, f->floor)) f->goal = (Spot){ s->x, s->z, 1 };
+    else if (!detour(f, s->x, s->z)) walk_dir(f, s->x - (f->x >> 8), s->z - (f->z >> 8), WALK_SPEED);
+}
+
 static void think(Foe *f, s32 px, s32 py, s32 pz) {
     s32 dx = px - (f->x >> 8), dz = pz - (f->z >> 8), d = dist(dx, dz);
     s32 x = f->x >> 8, z = f->z >> 8;
@@ -220,7 +242,16 @@ static void think(Foe *f, s32 px, s32 py, s32 pz) {
         if (d < NOTICE_RANGE && open) { f->state = FOE_NOTICE; f->timer = NOTICE_TICKS; }
         return;
     }
-    if (d > FORGET_RANGE) { f->state = FOE_IDLE; return; }
+    if (f->state == FOE_RETURN) {
+        if (d < NOTICE_RANGE && open && from_home(f, px, pz) < REJOIN_RANGE) { f->state = FOE_NOTICE; f->timer = NOTICE_TICKS; }
+        else go_home(f);
+        return;
+    }
+    if (f->state != FOE_AIM && f->state != FOE_THROW &&            /* finishes a volley first */
+        (d > FORGET_RANGE || from_home(f, px, pz) > LEASH_RANGE)) {
+        f->state = FOE_RETURN; f->goal.ok = f->via.ok = 0;
+        return;
+    }
     plan(f, px, py, pz);
     if (f->cooldown) f->cooldown--;
 
@@ -312,7 +343,8 @@ void foe_hurt(int i, int damage) {
     f->health -= damage;
     f->flash = FLASH_TICKS;
     if (f->health <= 0) { f->health = 0; f->dying = DYING_TICKS; f->respawn = RESPAWN_TICKS; }
-    else if (f->state == FOE_IDLE) { f->state = FOE_NOTICE; f->timer = NOTICE_TICKS; }
+    else if (f->state == FOE_IDLE || (f->state == FOE_RETURN &&
+             from_home(f, trail[clock & 31].x, trail[clock & 31].z) < LEASH_RANGE)) { f->state = FOE_NOTICE; f->timer = NOTICE_TICKS; }
 }
 int foe_at(s32 x, s32 y, s32 z) {
     for (int i = 0; i < num_spawns; i++) {

@@ -27,8 +27,8 @@
 #define DASH_SAFE 6               /* nothing can hit her this long from the start: 3 frames on screen */
 #define DASH_TAP 16               /* most ticks between the two presses */
 #define DASH_BUFFER 10            /* a double tap this early still counts */
-#define MAX_MANA 240              /* refills one point a tick: 4 seconds */
-#define DASH_MANA 120
+#define MAX_MANA 600              /* refills one point a tick: 10 seconds */
+#define DASH_MANA 300
 #define MAX_HEALTH 50
 #define HURT_TICKS 20
 #define DEATH_TICKS 90            /* fade out, then restart the area */

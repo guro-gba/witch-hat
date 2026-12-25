@@ -1,7 +1,7 @@
 #pragma once
 #include "game.h"
 
-enum { FOE_IDLE, FOE_NOTICE, FOE_STRAFE, FOE_COVER, FOE_PEEK, FOE_AIM, FOE_THROW };
+enum { FOE_IDLE, FOE_NOTICE, FOE_STRAFE, FOE_COVER, FOE_PEEK, FOE_AIM, FOE_THROW, FOE_RETURN };
 
 typedef struct { s32 x, z; u8 ok; } Spot;
 typedef struct {
