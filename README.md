@@ -14,7 +14,7 @@ move or fight back. It returns a few seconds after being defeated.
 | L / R | Rotate the camera left / right |
 | L + R | Flip the camera 180° |
 | B | Jump (the longer you hold, the higher she goes) |
-| A | Fire (20 rounds, then an automatic reload; ammo is endless) |
+| A | Fire, hold to keep firing (20 rounds, then an automatic reload; ammo is endless) |
 | Select | Lock on to the most centred enemy; press again for the next one |
 | Select (hold) | Let go of the target |
 | Start | Pause |

@@ -118,6 +118,22 @@ def combat():
     check("reloads by itself at 0, no firing meanwhile", a["reload"] > 0 and e.state()["ammo"] == 0)
     e.run(45); check("back to 20 rounds", e.state()["ammo"] == 20 and e.state()["reload"] == 0)
     e.run(330); check("gnome returns for more testing", e.state()["health"] == 24)
+    def hold(frames, *keys):
+        """Hold A without letting go; returns (tick, ammo) at each change and the facings seen."""
+        log, faces, last = [], [], e.state()["ammo"]
+        for _ in range(frames):
+            e.run(1, "A", *keys); s = e.state(); faces.append(s["facing"])
+            if s["ammo"] != last: log.append((s["ticks"], s["ammo"])); last = s["ammo"]
+        return log, faces
+    e = Emu(rom); e.run(30)
+    for how in ([], ["DOWN"]):
+        e.run(30); log, _ = hold(150, *how); g = gaps([t for t, _ in log])
+        check(f"holding A fires at the maximum rate ({'running' if how else 'standing'})", len(g) >= 5 and all(21 <= x <= 24 for x in g), g)
+    e.run(30); a = e.state(); e.run(40); check("letting go stops", e.state()["ammo"] == a["ammo"])
+    log, _ = hold(500); ammo = [n for _, n in log]
+    check("held fire resumes after the reload", 0 in ammo and ammo[ammo.index(0) + 1:][:3] == [20, 19, 18], ammo)
+    e = Emu(rom); e.run(30); e.tap("SELECT", after=30); hold(20, "LEFT"); _, faces = hold(80, "LEFT")
+    check("she keeps facing the target during held fire", all(abs(turn(a, b)) < 1500 for a, b in zip(faces, faces[1:])))
     for z, hit in ((-1.5, True), (-4.6, False)):         # gnome at z 7: 8.5 and 11.6 units away
         e = Emu(rom); e.run(30)
         for _ in range(300):

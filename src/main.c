@@ -18,7 +18,6 @@
 #define LOCK_SIDE U(1.4)          /* over-the-shoulder camera shift */
 #define LOCK_MIN U(1.1)           /* she stops running at the target here */
 #define RELEASE_HOLD 24           /* hold Select this long to let go */
-#define AIM_TICKS 14              /* face the target this long after a running shot */
 #define AIM_HEIGHT U(0.6)
 #define CAST_RELEASE 10
 #define CAST_LENGTH 30
@@ -157,7 +156,7 @@ static void fire(void) {
     if (lock >= 0) {                               /* aim up or down at the target too */
         s32 d = lock_dist < U(1) ? U(1) : lock_dist;
         vy = (enemies[lock].y + AIM_HEIGHT - (pl.y >> 8) - U(.8)) * (weapon->speed >> 4) / d << 4;
-        pl.facing = yaw; pl.aim = AIM_TICKS;
+        pl.facing = yaw; pl.aim = weapon->interval + 4;   /* outlasts the gap, so held fire keeps her aimed */
     }
     for (int i = 0; i < MAX_SHOTS; i++) {
         Shot *s = &shots[i];
@@ -383,7 +382,7 @@ static void update(u32 held, u32 hit) {
     if (cooldown) cooldown--;
     if (reload && !--reload) ammo = weapon->clip;
     if (hit & KEY_A) trigger = 10;
-    int ready = trigger && ammo && !(pl.cast && pl.cast < CAST_RELEASE);
+    int ready = (trigger || held & KEY_A) && ammo && !(pl.cast && pl.cast < CAST_RELEASE);
     int still = !pl.moving && pl.grounded;
     if (trigger) trigger--;
     if (pl.cast) {
