@@ -18,8 +18,10 @@ goes back to his post if you lead him too far away, and returns a few seconds af
 | A | Attack with the current weapon, hold to keep going |
 | Select | Lock on to the most centred enemy; press again for the next one |
 | Select (hold) | Let go of the target |
-| Start, then Select | Frame-rate counter on or off |
-| Start | Pause and choose a weapon: d-pad to pick, Start or A to confirm, B to back out |
+| Start | Pause menu: L and R turn the pages (weapons, inventory, diary, settings), Start or B closes it |
+
+On the weapons page, up and down move the list; the weapon in the box is the one she uses.
+Inventory and diary are still empty. The settings page has a frame-rate counter.
 
 | Weapon | Damage | Uses before a reload | |
 |---|---|---|---|
@@ -54,6 +56,7 @@ Play-test with scripted button presses in mGBA:
 
 - `src/main.c`: input, movement, shots, camera, HUD. Tuning values and the weapon table are at the top.
 - `src/foe.c`: enemy behaviour and thrown knives. Tuning values are at the top.
+- `src/menu.c`: the pause menu and its text.
 - `src/world.c`: loads the platforms around the player into fast RAM; collision and line of sight.
 - `src/level.c`: platforms, path, river and enemy positions.
 - `src/render.c`: the polygon renderer. It runs from fast RAM in mode 4, at 30 fps.

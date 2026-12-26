@@ -210,25 +210,40 @@ defs.append(("SPR_DUMMY", len(frames)))
 add(wood, {c: snap(c) for c in WOOD}, alloc(112, [snap(c) for c in WOOD]), 16, foot + 4)
 
 # ---- hardware sprites: HUD, labels, clouds (original art, 4bpp)
-FONT = {"A": "01110 10001 10001 11111 10001 10001 10001", "D": "11110 10001 10001 10001 10001 10001 11110",
-        "E": "11111 10000 10000 11110 10000 10000 11111", "P": "11110 10001 10001 11110 10000 10000 10000",
-        "C": "01111 10000 10000 10000 10000 10000 01111", "G": "01111 10000 10000 10011 10001 10001 01111",
-        "H": "10001 10001 10001 11111 10001 10001 10001", "I": "11111 00100 00100 00100 00100 00100 11111",
-        "L": "10000 10000 10000 10000 10000 10000 11111", "M": "10001 11011 10101 10101 10001 10001 10001",
-        "R": "11110 10001 10001 11110 10100 10010 10001", "T": "11111 00100 00100 00100 00100 00100 00100", " ": "0 0 0 0 0 0 0",
-        "S": "01111 10000 10000 01110 00001 00001 11110", "U": "10001 10001 10001 10001 10001 10001 01110"}
+FONT = {"A": "01110 10001 10001 11111 10001 10001 10001", "B": "11110 10001 10001 11110 10001 10001 11110",
+        "C": "01111 10000 10000 10000 10000 10000 01111", "D": "11110 10001 10001 10001 10001 10001 11110",
+        "E": "11111 10000 10000 11110 10000 10000 11111", "F": "11111 10000 10000 11110 10000 10000 10000",
+        "G": "01111 10000 10000 10011 10001 10001 01111", "H": "10001 10001 10001 11111 10001 10001 10001",
+        "I": "11111 00100 00100 00100 00100 00100 11111", "J": "00111 00001 00001 00001 00001 10001 01110",
+        "K": "10001 10010 10100 11000 10100 10010 10001", "L": "10000 10000 10000 10000 10000 10000 11111",
+        "M": "10001 11011 10101 10101 10001 10001 10001", "N": "10001 11001 11001 10101 10011 10011 10001",
+        "O": "01110 10001 10001 10001 10001 10001 01110", "P": "11110 10001 10001 11110 10000 10000 10000",
+        "Q": "01110 10001 10001 10001 10101 10010 01101", "R": "11110 10001 10001 11110 10100 10010 10001",
+        "S": "01111 10000 10000 01110 00001 00001 11110", "T": "11111 00100 00100 00100 00100 00100 00100",
+        "U": "10001 10001 10001 10001 10001 10001 01110", "V": "10001 10001 10001 10001 10001 01010 00100",
+        "W": "10001 10001 10001 10101 10101 11011 10001", "X": "10001 10001 01010 00100 01010 10001 10001",
+        "Y": "10001 10001 01010 00100 00100 00100 00100", "Z": "11111 00001 00010 00100 01000 10000 11111",
+        "0": "01110 10001 10011 10101 11001 10001 01110", "1": "00100 01100 00100 00100 00100 00100 01110",
+        "2": "01110 10001 00001 00110 01000 10000 11111", "3": "11110 00001 00001 01110 00001 00001 11110",
+        "4": "00010 00110 01010 10010 11111 00010 00010", "5": "11111 10000 11110 00001 00001 10001 01110",
+        "6": "01110 10000 10000 11110 10001 10001 01110", "7": "11111 00001 00010 00100 01000 01000 01000",
+        "8": "01110 10001 10001 01110 10001 10001 01110", "9": "01110 10001 10001 01111 00001 00001 01110",
+        "<": "00010 00110 01110 11110 01110 00110 00010", ">": "01000 01100 01110 01111 01110 01100 01000",
+        "*": "00000 00000 01110 01110 01110 00000 00000", ".": "00000 00000 00000 00000 00000 01100 01100",
+        ",": "00000 00000 00000 00000 01100 00100 01000", "!": "00100 00100 00100 00100 00100 00000 00100",
+        "?": "01110 10001 00001 00110 00100 00000 00100", "'": "00100 00100 01000 00000 00000 00000 00000",
+        "-": "00000 00000 00000 01110 00000 00000 00000", ":": "00000 01100 01100 00000 01100 01100 00000"}
+SIGNS = "".join(FONT)[36:]          # what follows A-Z and 0-9
 
-def text(s, w, h):
-    a = np.zeros((h, w), np.uint8)
-    x = (w - (len(s) * 6 - 1)) // 2; y0 = (h - 7) // 2
-    for ch in s:
-        for r, row in enumerate(FONT[ch].split()):
-            for c, b in enumerate(row):
-                if b == "1": a[y0 + r, x + c] = 1
-        x += 6
-    p = np.pad(a, 1)
-    near = sum(np.roll(np.roll(p, i, 0), j, 1) for i in (-1, 0, 1) for j in (-1, 0, 1))[1:-1, 1:-1] > 0
-    return np.where(a == 1, 2, np.where(near, 1, 0)).astype(np.uint8)
+def font():
+    """Every character as an 8 x 16 sprite, one above the other."""
+    a = np.zeros((16 * len(FONT), 8), np.uint8)
+    for n, rows in enumerate(FONT.values()):
+        g = np.zeros((16, 8), np.uint8)
+        for y, row in enumerate(rows.split()):
+            for x, b in enumerate(row): g[y + 1, x + 1] = 2 * (b == "1")
+        a[n * 16:n * 16 + 16] = outline(g)
+    return a
 
 hud = np.zeros((32, 64), np.uint8)
 hud[2:15, 2:42] = 1                 # health and mana bar frames; the game fills them in
@@ -295,18 +310,16 @@ def hammer_icon():
             if k is not None: a[y, x] = {1: 9, 2: 11, 3: 9, 4: 10, 5: 10, 6: 12}[k]
     return outline(a)
 
-def slot(on):
-    """Weapon menu slot: a dark disc with a ring, bright when chosen."""
-    a = np.zeros((32, 32), np.uint8)
-    for y in range(32):
-        for x in range(32):
-            d = math.hypot(x - 15.5, y - 15.5)
-            if d < 15.6: a[y, x] = 1 if d > 14.4 else (11 if d > 13.2 else 9) if on and d > 11.6 else 8 if not on and d > 12.8 else 1 if d > 10.9 else 15
-    return a
-
-def label(s):
-    """96 x 16 text as three 32 x 16 pieces, one above the other."""
-    return text(s, 96, 16).reshape(16, 3, 32).transpose(1, 0, 2).reshape(48, 32)
+def box_parts():
+    """Corner, side and top edge of the frame in the menus; the game flips them for the others."""
+    line = [1, 9, 11, 1, 0, 0, 0, 0]                # from the outside in
+    edge = np.array([line] * 32, np.uint8).T
+    corner = np.zeros((8, 8), np.uint8)
+    for y in range(8):
+        for x in range(8):
+            d = 5 - math.hypot(5 - x, 5 - y) if x < 5 and y < 5 else min(x, y)
+            if d > -.6: corner[y, x] = line[max(0, round(d))]
+    return corner, edge.T[:8], edge
 
 def notice():
     a = np.zeros((16, 16), np.uint8)
@@ -314,7 +327,7 @@ def notice():
     a[10:13, 6:9] = 9
     return outline(a)
 
-oam = [("HUD", hud), ("SLOT", slot(False)), ("SLOT_ON", slot(True)), ("NAME0", label("MAGIC MISSILE")), ("NAME1", label("STAR HAMMER")), ("RETICLE", reticle()), ("NOTICE", notice()), ("ICON0", ammo_icon()), ("ICON1", hammer_icon()),
+oam = [("HUD", hud), ("FONT", font()), *zip(("BOX_CORNER", "BOX_SIDE", "BOX_EDGE"), box_parts()), ("RETICLE", reticle()), ("NOTICE", notice()), ("ICON0", ammo_icon()), ("ICON1", hammer_icon()),
        *[(f"DIGIT{n}", digit(n)) for n in range(10)], *[(f"TINY{n}", tiny(n)) for n in range(11)],
        ("BAR_AMMO", np.zeros((8, 32), np.uint8)), ("BAR_FOE", np.zeros((32, 32), np.uint8)),   # filled in by the game; four enemy bars
        ("CLOUD0", cloud([(2, 18, 58, 5), (8, 14, 44, 5), (16, 10, 28, 5), (24, 7, 14, 4)])),
@@ -351,6 +364,7 @@ with open(f"{out}/gfx.h", "w") as f:
             "extern const s32 recip_z[1024], recip_dy[512];   /* in IWRAM */\n")
     f.write(f"#define OBJ_PAL_LEN {len(objpal)}\n#define FOCAL {FOCAL}\n")
     for n, v in defs: f.write(f"#define {n} {v}\n")
+    f.write(f"#define FONT_SIGNS \"{SIGNS}\"\n")
     for i, (n, _) in enumerate(WORLD): f.write(f"#define C_{n} {i + 1}\n")
 with open(f"{out}/gfx.c", "w") as f:
     f.write('#include "gfx.h"\n')

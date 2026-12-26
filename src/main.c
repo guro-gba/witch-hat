@@ -1,5 +1,6 @@
 #include "foe.h"
 #include "gfx.h"
+#include "menu.h"
 
 /* ---- tuning (per 60 Hz tick) ---- */
 #define RUN_SPEED Q(0.12)
@@ -45,11 +46,10 @@ typedef struct {
     s16 reach;                           /* melee: hits everything this close (Q8) in a cone... */
     u16 cone;                            /* ...this far to either side; reach 0 = shoots instead */
 } Weapon;
-static const Weapon weapons[] = {
+static const Weapon weapons[NUM_WEAPONS] = {        /* names and order: menu.h, menu.c */
     { 4, 20, 40, 75, 35, Q(0.30), 0, 0 },       /* Magic Missile: 1.5 shots a second, 10.5 units range */
     { 8, 3, 30, 75, 0, 0, U(2.6), 0x2AAB },     /* Star Hammer: 2 swings a second, 60 degrees either side */
 };
-#define NUM_WEAPONS 2
 #define IDLE_RELOAD 180           /* this long without attacking tops up the weapon */
 #define SWING_HIT 8               /* ticks from the press to the blow */
 #define SWING_LENGTH 20
@@ -74,7 +74,6 @@ static Shot shots[MAX_SHOTS];
 static const Weapon *weapon = weapons;
 static u8 ammo, reload, cooldown, trigger;    /* trigger: buffered press of A */
 static u8 idle;                   /* ticks since the last attack */
-static u8 menu_pick;              /* weapon highlighted in the menu */
 static u8 bar_ticks[MAX_BB];      /* how much longer each enemy's health bar shows */
 static Camera cam;
 static s32 cam_base, turn_vel, flip_left;
@@ -90,21 +89,20 @@ static s16 lock_dir;              /* which shoulder: +1 puts her on the left */
 static u16 lock_yaw;              /* direction from the player to the target */
 
 /* Read by tools/playtest.py */
-typedef struct { u32 magic, ticks, frames, paused, grounded; s32 x, y, z; u32 yaw, facing, shots; s32 lock, ret_x, ret_y, ammo, reload, health, hp, foe_state, foe_x, foe_z, knives, mana, dash, weapon, pick, swing, h1, h2, h3, fps, load, boxes, drown, left; } Debug;
+typedef struct { u32 magic, ticks, frames, paused, grounded; s32 x, y, z; u32 yaw, facing, shots; s32 lock, ret_x, ret_y, ammo, reload, health, hp, foe_state, foe_x, foe_z, knives, mana, dash, weapon, pick, swing, h1, h2, h3, fps, load, boxes, drown, left, page, show_fps; } Debug;
 __attribute__((section(".ewram.first"))) Debug dbg;        /* always at 0x02000000 */
 
-/* Frame-rate counter, switched with Select in the weapon menu. Works on the console too:
+/* Frame-rate counter, switched on in the settings. Works on the console too:
    frames really shown in the last second, and the busiest frame as a share of 1/30 s. */
 #define TIMER_FRAME 8778          /* two screen refreshes in timer steps of 64 cycles */
-static u8 show_fps, fps, fps_frames;
+static u8 fps, fps_frames;
 static u16 load, load_max, waited;
 static u32 fps_from;
 
 static volatile u32 vblanks, keys_seen;   /* keys_seen: held at any VBlank since last read */
-static volatile u8 flip_ready;
+static volatile u8 flip_ready, oam_ready;  /* new picture; new sprites */
 static u16 dispcnt = 4 | 1 << 6 | 1 << 10 | 1 << 12;   /* mode 4, 1D OBJ, BG2, OBJ */
-#define NUM_OBJ 33
-static u16 oam_buf[NUM_OBJ * 4];
+static EWRAM_BSS __attribute__((aligned(4))) u16 oam_buf[NUM_OBJ * 4];
 static u16 sky[160];                /* DMA0 cannot read the cartridge, so keep a copy in RAM */
 
 IWRAM_CODE static void irq(void) {
@@ -115,8 +113,12 @@ IWRAM_CODE static void irq(void) {
     if (flip_ready) {
         dispcnt ^= 1 << 4;
         DISPCNT = dispcnt;
-        for (int i = 0; i < NUM_OBJ * 4; i++) OAM[i] = oam_buf[i];
         flip_ready = 0;
+    }
+    if (oam_ready) {
+        DMA3SAD = (u32)oam_buf; DMA3DAD = (u32)OAM;
+        DMA3CNT = NUM_OBJ * 2 | 1u << 26 | 1u << 31;
+        oam_ready = 0;
     }
     vblanks++; keys_seen |= ~KEYINPUT & 0x3ff;
     IF = 1; BIOS_IF |= 1;
@@ -554,13 +556,15 @@ static int player_frame(void) {
     }
 }
 
-static void put_obj(int i, int x, int y, int w, int h, int shape, int size, int tile, int prio, int palbank) {
+void put_obj(int i, int x, int y, int w, int h, int shape, int size, int tile, int prio, int palbank) {
     u16 *o = oam_buf + i * 4;
     if (x >= 240 || y >= 160 || x <= -w || y <= -h) { o[0] = 2 << 8; return; }
     o[0] = (y & 255) | shape << 14;
     o[1] = (x & 511) | size << 14;
     o[2] = tile | prio << 10 | palbank << 12;
 }
+
+void turn_obj(int i, int bits) { if (oam_buf[i * 4] != 2 << 8) { if (bits >> 9 & 7) { oam_buf[i * 4] |= 3 << 8; } oam_buf[i * 4 + 1] |= bits; } }
 
 /* Lock-on marker: spins, and snaps in from twice the size when a target is picked. */
 static void reticle(void) {
@@ -645,22 +649,10 @@ static void combat_hud(void) {
     for (; n < 4; n++) put_obj(n ? 23 + n : 11, 240, 0, 32, 8, 1, 1, 0, 0, 0);
 }
 
-/* Radial menu, shown while paused: up, right, down, left. Slots without a weapon are dim. */
-static void weapon_menu(void) {
-    static const s8 at[4][2] = { { 0, -34 }, { 34, 0 }, { 0, 34 }, { -34, 0 } };
-    int off = paused ? 0 : 240;
-    for (int i = 0; i < 3; i++) put_obj(13 + i, off + 72 + i * 32, 130, 32, 16, 1, 2, OBJ_NAME0 + menu_pick * 24 + i * 8, 0, 0);
-    for (int i = 0; i < 4; i++) {
-        int x = off + 120 + at[i][0], y = 72 + at[i][1], have = i < NUM_WEAPONS;
-        put_obj(16 + i, have ? x - 7 : 240, y - 7, 16, 16, 0, 1, OBJ_ICON0 + i * 4, 0, 0);
-        put_obj(20 + i, x - 16, y - 16, 32, 32, 0, 2, i == menu_pick ? OBJ_SLOT_ON : OBJ_SLOT, 0, have ? 0 : 1);
-    }
-}
-
 static void fps_draw(void) {
     int x = show_fps ? 222 : 240, l = load > 999 ? 999 : load;
-    put_obj(27, x, 2, 8, 8, 0, 0, OBJ_TINY0 + fps / 10, 0, fps < 29 ? 2 : 0);
-    put_obj(28, x + 4, 2, 8, 8, 0, 0, OBJ_TINY0 + fps % 10, 0, fps < 29 ? 2 : 0);
+    put_obj(27, x, 2, 8, 8, 0, 0, OBJ_TINY0 + fps / 10, 0, fps && fps < 29 ? BANK_RED : 0);
+    put_obj(28, x + 4, 2, 8, 8, 0, 0, OBJ_TINY0 + fps % 10, 0, fps && fps < 29 ? BANK_RED : 0);
     put_obj(29, l > 99 ? x - 4 : 240, 9, 8, 8, 0, 0, OBJ_TINY0 + l / 100, 0, 2);
     put_obj(30, x, 9, 8, 8, 0, 0, OBJ_TINY0 + l / 10 % 10, 0, l > 99 ? 2 : 0);
     put_obj(31, x + 4, 9, 8, 8, 0, 0, OBJ_TINY0 + l % 10, 0, l > 99 ? 2 : 0);
@@ -676,11 +668,13 @@ static void fps_count(u32 now, u16 busy) {
 }
 
 static void hud(void) {
-    reticle();
     fps_draw();
-    combat_hud();
+    menu_draw(paused);
+    if (paused) {                                  /* leave the screen to the menu, but for her bars */
+        for (int i = 6; i < 13; i++) put_obj(i, 240, 0, 8, 8, 0, 0, 0, 0, 0);
+        for (int i = 24; i < 27; i++) put_obj(i, 240, 0, 8, 8, 0, 0, 0, 0, 0);
+    } else { reticle(); combat_hud(); }
     put_obj(0, 0, 0, 64, 32, 1, 3, OBJ_HUD, 0, 0);
-    weapon_menu();
     static const u8 pos[4][2] = { { 12, 4 }, { 85, 0 }, { 140, 6 }, { 214, 1 } };
     for (int i = 0; i < 4; i++) {                  /* clouds sit behind the landscape */
         s32 a = (s16)((pos[i][0] << 8) - cam.yaw);
@@ -692,7 +686,7 @@ static void hud(void) {
 static void set_paused(int p) {
     paused = p;
     BLDCNT = p ? (3 << 6 | 1 << 2 | 1 << 5) : 0;   /* darken landscape and sky */
-    BLDY = p ? 7 : 0;
+    BLDY = p ? 10 : 0;
     for (int i = 0; i < OBJ_PAL_LEN; i++) OBJ_PAL[16 + i] = p ? (obj_pal[i] >> 1) & 0x3def : obj_pal[i];
 }
 
@@ -758,7 +752,7 @@ static void draw(void) {
         BLDCNT = pl.dead ? 3 << 6 | 1 << 2 | 1 << 4 | 1 << 5 : 0;
         BLDY = pl.dead ? (DEATH_TICKS - pl.dead) * 16 / DEATH_TICKS : 0;
     }
-    flip_ready = 1;
+    flip_ready = oam_ready = 1;
     dbg.frames++;
 }
 
@@ -771,9 +765,13 @@ int main(void) {
     TM3CNT = 1 << 7 | 1;
     for (int i = 0; i < 256; i++) BG_PAL[i] = bg_pal[i];
     for (int i = 0; i < OBJ_PAL_LEN; i++) OBJ_PAL[i] = OBJ_PAL[16 + i] = OBJ_PAL[32 + i] = obj_pal[i];
-    OBJ_PAL[32 + 2] = obj_pal[14];
+    for (int i = 0; i < OBJ_PAL_LEN; i++) OBJ_PAL[BANK_DIM * 16 + i] = OBJ_PAL[BANK_GOLD * 16 + i] = obj_pal[i];
+    OBJ_PAL[BANK_RED * 16 + 2] = obj_pal[14];
+    OBJ_PAL[BANK_DIM * 16 + 2] = 17 | 17 << 5 | 20 << 10;
+    OBJ_PAL[BANK_GOLD * 16 + 2] = 31 | 25 << 5 | 8 << 10;
     for (int i = 0; i < 512; i++) OAM[i] = i & 3 ? 0 : 2 << 8;
     for (int i = 0; i < NUM_OBJ * 4; i++) oam_buf[i] = i & 3 ? 0 : 2 << 8;
+    oam_buf[19] = oam_buf[31] = 128;               /* affine setting 1: twice the size */
     vu16 *t = (vu16 *)0x06014000;
     for (const u16 *s = obj_tiles; s < obj_tiles_end; ) *t++ = *s++;
     for (int i = 0; i < 160; i++) sky[i] = sky_grad[i];
@@ -795,15 +793,17 @@ int main(void) {
         if (steps > 4) steps = 4;
         u32 held = ~KEYINPUT & 0x3ff; pressed = (held | keys_seen) & ~prev; keys_seen = 0; prev = held;
         if (paused) {
-            static const u16 dirs[] = { KEY_UP, KEY_RIGHT, KEY_DOWN, KEY_LEFT };
-            for (int i = 0; i < NUM_WEAPONS; i++) if (pressed & dirs[i]) menu_pick = i;
-            if (pressed & (KEY_START | KEY_A | KEY_B)) {
-                if (!(pressed & KEY_B)) switch_weapon(menu_pick);          /* B backs out */
+            if (menu_update(pressed)) {
+                switch_weapon(menu.pick);          /* costs nothing if it is still the same one */
                 set_paused(0);
-                mute = KEY_A | KEY_B; pressed = 0;                         /* until let go */
-            } else if (pressed) { if (pressed & KEY_SELECT) show_fps ^= 1; draw(); }
+                mute = held & ~(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT); pressed = 0;     /* until let go */
+            } else {                               /* the landscape stays as it is */
+                while (flip_ready || oam_ready) ;
+                hud();
+                oam_ready = 1;
+            }
             fps_from = now - 2; fps_frames = load_max = 0;
-        } else if (pressed & KEY_START) { menu_pick = weapon - weapons; set_paused(1); draw(); }
+        } else if (pressed & KEY_START) { menu_open(weapon - weapons); set_paused(1); draw(); }
         mute &= held; held &= ~mute;
         if (!paused) {
             for (int i = 0; i < steps; i++) { update(held, pressed); pressed = 0; }
@@ -815,7 +815,7 @@ int main(void) {
         dbg.ammo = ammo; dbg.reload = reload; dbg.health = foes[0].health;
         dbg.hp = pl.health; dbg.foe_state = foes[0].state; dbg.foe_x = foes[0].x; dbg.foe_z = foes[0].z; dbg.knives = knives_flying();
         dbg.mana = pl.mana; dbg.dash = pl.dash;
-        dbg.weapon = weapon - weapons; dbg.pick = menu_pick; dbg.swing = pl.swing;
+        dbg.weapon = weapon - weapons; dbg.pick = menu.pick; dbg.page = menu.page; dbg.show_fps = show_fps; dbg.swing = pl.swing;
         dbg.h1 = foes[1].health; dbg.h2 = foes[2].health; dbg.h3 = foes[3].health;
         dbg.fps = fps; dbg.load = load; dbg.drown = pl.drown; dbg.left = pl.swing_left;
         dbg.boxes = 0;

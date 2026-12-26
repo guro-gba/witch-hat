@@ -1,7 +1,7 @@
 # Needs arm-none-eabi-gcc, newlib, and Python 3 with Pillow and NumPy.
 CROSS ?= arm-none-eabi-
 CFLAGS := -mcpu=arm7tdmi -mthumb-interwork -O2 -ffreestanding -fno-strict-aliasing -Wall -Wextra -Isrc -Ibuild
-OBJ := build/crt0.o build/main.o build/world.o build/foe.o build/render.o build/level.o build/gfx.o
+OBJ := build/crt0.o build/main.o build/menu.o build/world.o build/foe.o build/render.o build/level.o build/gfx.o
 PACKS := $(wildcard assets/packs/*.zip)
 
 witch-hat.gba: build/game.elf tools/gbafix.py
@@ -16,9 +16,9 @@ build/gfx.h: tools/convert.py tools/palette.py $(PACKS)
 	python3 tools/convert.py assets/packs build
 build/gfx.c build/sprites.bin build/objtiles.bin: build/gfx.h ;
 
-build/render.o build/world.o: build/%.o: src/%.c src/game.h src/foe.h src/gba.h build/gfx.h
+build/render.o build/world.o: build/%.o: src/%.c src/game.h src/foe.h src/menu.h src/gba.h build/gfx.h
 	$(CROSS)gcc $(CFLAGS) -marm -c $< -o $@
-build/%.o: src/%.c src/game.h src/foe.h src/gba.h build/gfx.h
+build/%.o: src/%.c src/game.h src/foe.h src/menu.h src/gba.h build/gfx.h
 	$(CROSS)gcc $(CFLAGS) -mthumb -c $< -o $@
 build/gfx.o: build/gfx.c
 	$(CROSS)gcc $(CFLAGS) -mthumb -c $< -o $@
