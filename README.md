@@ -24,11 +24,15 @@ goes back to his post if you lead him too far away, and returns a few seconds af
 | Weapon | Damage | Uses before a reload | |
 |---|---|---|---|
 | Magic Missile | 4 | 20 | Long range, hits the first enemy in its path |
-| Star Hammer | 8 | 3 | Short range, hits every enemy in a cone in front of her |
+| Star Hammer | 8 | 3 | Short range, hits every enemy in a cone in front of her, swinging left and right in turn |
 
 Reloads are automatic and ammo is endless. A weapon also reloads after 3 seconds without
 attacking, and every time it is swapped in. Three wooden dummies near the south-west cliffs are
 there to practise on.
+
+A river crosses the map. It can be jumped, or crossed by the bridge on the path. Falling in costs a
+quarter of her health and puts her back where she last stood; without enough health left, she dies
+and the area starts over. Gnomes only cross by the bridge.
 
 While locked on, up runs at the target, left and right circle it, and shots aim at it.
 Rotating the camera with L or R also lets go.
@@ -51,7 +55,7 @@ Play-test with scripted button presses in mGBA:
 - `src/main.c`: input, movement, shots, camera, HUD. Tuning values and the weapon table are at the top.
 - `src/foe.c`: enemy behaviour and thrown knives. Tuning values are at the top.
 - `src/world.c`: loads the platforms around the player into fast RAM; collision and line of sight.
-- `src/level.c`: platforms, path and enemy positions.
+- `src/level.c`: platforms, path, river and enemy positions.
 - `src/render.c`: the polygon renderer. It runs from fast RAM in mode 4, at 30 fps.
 - `tools/convert.py`: turns the sprite packs into 15-colour GBA data.
 

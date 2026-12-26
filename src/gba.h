@@ -34,4 +34,5 @@ enum { KEY_A = 1, KEY_B = 2, KEY_SELECT = 4, KEY_START = 8, KEY_RIGHT = 16, KEY_
        KEY_UP = 64, KEY_DOWN = 128, KEY_R = 256, KEY_L = 512 };
 
 #define IWRAM_CODE __attribute__((section(".iwram"), target("arm"), noinline))
+#define ROM_CODE __attribute__((section(".rom_code"), target("thumb"), noinline))   /* for set-up work in files that run from IWRAM */
 #define EWRAM_BSS __attribute__((section(".ewram")))

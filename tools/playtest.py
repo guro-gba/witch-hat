@@ -7,7 +7,7 @@ import sys
 from concurrent.futures import ProcessPoolExecutor
 from emu import Emu, sheet
 
-live, rom, many, crowd, big = sys.argv[1:6]      # rom: the gnome stands still, for tests he would disturb
+live, rom, many, crowd, big, dry = sys.argv[1:7]      # dry: without the river; rom: the gnome stands still, for tests he would disturb
 e, shots, results = None, [], []
 
 def check(name, ok, info=""):
@@ -214,18 +214,18 @@ def distance(s): return ((s["x"] - s["foe_x"]) ** 2 + (s["z"] - s["foe_z"]) ** 2
 def approach():
     """Start the real game and walk up the path to fighting distance."""
     global e
-    e = Emu(live); e.run(30)
+    e = Emu(dry); e.run(30)
     while e.state()["z"] < 2.8: e.run(1, "UP")
 
 def gnome():
     global e
-    e = Emu(live); e.run(150); s = e.state()
+    e = Emu(dry); e.run(150); s = e.state()
     check("player starts at 50 health, gnome unaware", s["hp"] == 50 and s["foe_state"] == IDLE and s["knives"] == 0)
     check("player starts well away from him", distance(s) > 15, round(distance(s), 1))
     log = play(150, lambda t, s: ["SELECT"] if t < 3 else ["A"])
     check("he cannot be hit from the start", log[-1]["health"] == 24 and log[-1]["foe_state"] == IDLE)
     for name, keys in (("straight on", ["UP"]), ("from the right", ["UP", "RIGHT"])):
-        e = Emu(live); e.run(30)
+        e = Emu(dry); e.run(30)
         log = play(120, lambda t, s: keys + ["A"]); i = next((i for i, s in enumerate(log) if s["foe_state"] == NOTICE), 0)
         check(f"notices her before the wand can reach him, {name}", i and distance(log[i]) > 11.5 and log[i]["health"] == 24,
               round(distance(log[i]), 1))
@@ -436,6 +436,7 @@ def weapons():
     hits = [(b["ticks"], a["health"] - b["health"]) for a, b in zip(log, log[1:]) if b["health"] < a["health"]]
     check("three swings of 8 damage, two a second, defeat a gnome", [d for _, d in hits] == [8, 8, 8] and all(29 <= b[0] - a[0] <= 32 for a, b in zip(hits, hits[1:])), hits)
     out = next(i for i, s in enumerate(log) if s["ammo"] == 0); re = next((s for s in log[out:] if s["reload"]), None)
+    check("swings go left and right in turn", all(a["left"] != b["left"] for a, b in zip(log, log[1:]) if b["swing"] and (not a["swing"] or b["swing"] < a["swing"])) and len({s["left"] for s in log}) == 2)
     check("then it has to reload", re and not any(b["ammo"] < a["ammo"] for a, b in zip(log[out:], log[out + 1:])))
     for dz, face, hit in ((-2.7, "UP", True), (-3.5, "UP", False), (-1.9, "DOWN", False), (-1.9, "RIGHT", False)):
         d = at_gnome(0, dz, face); e.run(30, "A"); s = e.state()
@@ -491,7 +492,51 @@ def big_level():
         if s["x"] > 45 and abs(s["x"] - o["x"]) < .02: hit = s; break
     check("distant platforms are solid once she gets there", hit and 53 < hit["x"] < 118, hit and (hit["x"], hit["z"]))
 
-PARTS = [speed, big_level, controls, weapons, lock_on, combat, gnome, leash, dash, platforms, walls]
+def river():
+    global e
+    from random import Random
+    def bank(x=4, z=-8):                           # on the start side, away from the bridge
+        global e
+        e = Emu(live); e.run(30)
+        while e.state()["x"] < x: e.run(1, "RIGHT")
+        while e.state()["z"] < z: e.run(1, "UP")
+        e.run(4)
+    bank(); log = play(130, lambda t, s: ["UP"]); i = next(i for i, s in enumerate(log) if s["drown"]); a, b = log[i], log[-1]
+    out = next(s for s in log[i:] if not s["drown"])
+    check("walking into the river costs a quarter of her health", (log[i - 1]["hp"], a["hp"]) == (50, 37), a["hp"])
+    check("and puts her back on the bank", out["y"] == 0 and out["grounded"] and -5.2 < out["z"] < -4.4, (out["x"], out["z"], out["ticks"] - a["ticks"]))
+    check("holding the pad does not march her back in", b["hp"] >= 32 and not b["drown"] and abs(b["z"] - out["z"]) < .05)
+    e.run(3); e.run(10, "DOWN"); check("letting go gives control back", e.state()["z"] < out["z"] - .8)
+    bank(z=-6.2); a = e.state()                    # a jump that is too short, from further back
+    log = play(110, lambda t, s: ["UP"] + (["B"] if t < 40 else [])); out = next((s for i, s in enumerate(log) if i and log[i - 1]["drown"] and not s["drown"]), None)
+    check("jumping in puts her back where she jumped from", out and abs(out["z"] - a["z"]) < .3 and out["x"] == a["x"], (a["z"], out and out["z"]))
+    bank(z=-4.9); log = play(50, lambda t, s: ["UP"] + (["B"] if t < 45 else [])); s = log[-1]
+    check("a good jump clears it", s["z"] > -1 and not any(s["drown"] for s in log), s["z"])
+    bank(z=-5); log = play(80, lambda t, s: ["UP"] if t < 3 or 6 <= t < 60 else []); check("a dash does not", any(s["dash"] for s in log) and any(s["drown"] for s in log))
+    e = Emu(live); e.run(30); log = play(80, lambda t, s: ["UP"]); check("the bridge is safe", log[-1]["z"] > 1 and not any(s["drown"] for s in log))
+    bank(); falls = 0; log = [e.state()]; dead = 0
+    for t in range(1500):                          # over and over
+        s = e.state(); e.run(1, *(["UP"] if t % 8 else [])); n = e.state(); falls += n["drown"] > 0 and not s["drown"]
+        if n["hp"] == 0: dead = 1
+        if dead and n["hp"] == 50: break
+    check("falling in once too often is deadly, and starts the area over", dead and 2 <= falls <= 4 and n["x"] == 0 and n["z"] < -7.5, (falls, n["x"], n["z"]))
+
+    # --- the gnome: over the bridge, never through the water
+    mid = lambda x: next(z0 + (z1 - z0) * (x - x0) / (x1 - x0) for x0, z0, x1, z1 in
+        ((-32, -.5, -22, -1.5), (-22, -1.5, -13, -4), (-13, -4, -4, -2.5), (-4, -2.5, 4, -2.5), (4, -2.5, 12, -4.5), (12, -4.5, 21, -2), (21, -2, 32.1, -3)) if x0 <= x < x1)
+    wet = lambda s: abs(s["foe_z"] - mid(s["foe_x"])) < 1.7 and abs(s["foe_x"]) > 1.2
+    for x in (-14, 12):
+        e = Emu(live); e.run(30); log = play(100, lambda t, s: ["UP"] if s["z"] < -5.6 else [])
+        log += play(900, lambda t, s: (["LEFT"] if s["x"] > x + .2 else ["RIGHT"] if s["x"] < x - .2 else []) + (["DOWN"] if s["z"] > -13 else []))
+        over = next((i for i, s in enumerate(log) if s["foe_z"] < mid(s["foe_x"])), 0)
+        check(f"he follows her over the bridge, x {x}", over and abs(log[over]["foe_x"]) < 1.2 and not any(map(wet, log)), (log[-1]["foe_x"], log[-1]["foe_z"], over))
+    r = Random(3); n = 0; e = Emu(live); e.run(30); keys = []; crossed = 0
+    for t in range(2500):
+        if t % 20 == 0: keys = [k for k in ("UP", "DOWN", "LEFT", "RIGHT", "B", "L") if r.random() < .35]
+        e.run(1, *keys); s = e.state(); n += wet(s)
+    check("he keeps his feet dry whatever she does", n == 0, n)
+
+PARTS = [river, speed, big_level, controls, weapons, lock_on, combat, gnome, leash, dash, platforms, walls]
 
 def run(i):
     PARTS[i]()
@@ -506,5 +551,5 @@ if __name__ == "__main__":
             for ok, name, info in res: print("  ok   " if ok else "  FAIL ", name, info)
             failed += sum(not r[0] for r in res); pictures += pics
     print(f"{failed} failed" if failed else "all passed")
-    if len(sys.argv) > 6: sheet(pictures, 4, sys.argv[6])
+    if len(sys.argv) > 7: sheet(pictures, 4, sys.argv[7])
     sys.exit(bool(failed))

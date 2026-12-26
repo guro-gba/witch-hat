@@ -26,12 +26,13 @@ build/crt0.o: src/crt0.s build/gfx.h
 	$(CROSS)gcc -mcpu=arm7tdmi -c $< -o $@
 
 # Test variants: one gnome that stands still; the old crowd of enemies, also standing still;
-# a fight with five gnomes; and a much bigger level.
-TESTS := build/passive.gba build/many.gba build/crowd.gba build/big.gba
+# a fight with five gnomes; a much bigger level; and the normal one without its river.
+TESTS := build/passive.gba build/many.gba build/crowd.gba build/big.gba build/dry.gba
 build/passive.gba: VARIANT = -DPASSIVE
 build/many.gba: VARIANT = -DPASSIVE -DMANY_ENEMIES
 build/crowd.gba: VARIANT = -DCROWD
 build/big.gba: VARIANT = -DBIG_LEVEL
+build/dry.gba: VARIANT = -DNO_RIVER
 $(TESTS): build/game.elf src/level.c
 	$(CROSS)gcc $(CFLAGS) -mthumb $(VARIANT) -c src/level.c -o $(@:.gba=-level.o)
 	$(CROSS)gcc -mcpu=arm7tdmi -mthumb -mthumb-interwork -nostartfiles -T gba.ld -o $(@:.gba=.elf) $(OBJ:build/level.o=$(@:.gba=-level.o)) -lgcc

@@ -1,6 +1,7 @@
 /* Collision, line of sight and small maths helpers shared by the player and enemies.
    Runs from fast RAM, like the renderer: enemies use these many times a tick. */
 #include "game.h"
+#include "gfx.h"
 
 #define NEAR_BOX U(56)            /* how far away platforms and cliffs are loaded, and so drawn */
 #define NEAR_CLIFF U(80)
@@ -10,6 +11,7 @@ int num_boxes;                    /* places in use, counting empty ones between 
 static EWRAM_BSS u8 loaded[MAX_LEVEL];      /* place + 1, or 0 */
 static EWRAM_BSS s16 owner[MAX_ACTIVE];     /* which box of the level each place holds */
 
+static s32 river_lo, river_hi;
 static s32 gap(s32 v, s32 lo, s32 hi) { return v < lo ? lo - v : v > hi ? v - hi : 0; }
 
 static s32 away(const Box *b, s32 x, s32 z) {
@@ -24,6 +26,13 @@ void world_load(s32 x, s32 z, int all) {
         for (int i = 0; i < MAX_ACTIVE; i++) boxes[i] = empty;
         for (int i = 0; i < num_level_boxes; i++) loaded[i] = 0;
         num_boxes = next = 0;
+        river_lo = 32767; river_hi = -32768;
+        for (int i = 0; i < num_river; i++) {
+            const RiverSeg *r = &river[i];
+            s32 l = (r->z0 < r->z1 ? r->z0 : r->z1) - r->w, h = (r->z0 > r->z1 ? r->z0 : r->z1) + r->w;
+            if (l < river_lo) river_lo = l;
+            if (h > river_hi) river_hi = h;
+        }
     }
     for (int k = all || num_level_boxes < 8 ? num_level_boxes : 8; k > 0; k--) {
         int i = next;
@@ -67,9 +76,45 @@ int blocked(s32 x, s32 y, s32 z) {
         if (y < boxes[i].y1 && y + TALL > boxes[i].y0 && overlaps(&boxes[i], x, z, HALF)) return 1;
     return 0;
 }
+static s32 river_lo, river_hi;                  /* furthest it reaches south and north */
+static const RiverSeg *stretch(s32 x) {
+    for (int i = 0; i < num_river; i++) if (x >= river[i].x0 && x < river[i].x1) return &river[i];
+    return 0;
+}
+static inline s32 middle(const RiverSeg *r, s32 x) {      /* the slope is worked out in 1/256 */
+    return r->z0 + ((x - r->x0) * (((r->z1 - r->z0) * recip_dy[(r->x1 - r->x0) >> 6]) >> 18) >> 8);
+}
+s32 river_mid(s32 x) { const RiverSeg *r = stretch(x); return r ? middle(r, x) : 0; }
+int in_river(s32 x, s32 z, s32 margin) {
+    if (z < river_lo - margin || z > river_hi + margin) return 0;
+    const RiverSeg *r = stretch(x);
+    if (!r) return 0;
+    s32 d = z - middle(r, x), dx = x - bridge_x;
+    if (d >= r->w + margin || -d >= r->w + margin) return 0;
+    return dx >= bridge_w - margin || -dx >= bridge_w - margin;
+}
+int on_bridge(s32 x, s32 z) {
+    const RiverSeg *r = stretch(x);
+    if (!r || x > bridge_x + bridge_w || x < bridge_x - bridge_w) return 0;
+    s32 d = z - middle(r, x);
+    return d < r->w + HALF && -d < r->w + HALF;
+}
+int wades(s32 ax, s32 az, s32 bx, s32 bz) {
+    if (!num_river || (az > river_hi + U(.3) && bz > river_hi + U(.3)) || (az < river_lo - U(.3) && bz < river_lo - U(.3))) return 0;
+    /* staying on one side, only the river's bends can get in the way */
+    if ((az > river_mid(ax)) == (bz > river_mid(bx)) && !on_bridge(ax, az) && !on_bridge(bx, bz)) {
+        for (int i = 1; i < num_river; i++) {
+            s32 x = river[i].x0;
+            if ((x > ax) != (x > bx) && in_river(x, az + (bz - az) * (x - ax) / (bx - ax), HALF)) return 1;
+        }
+        return in_river(bx, bz, U(.3));
+    }
+    for (int k = 0; k <= 12; k++) if (in_river(ax + ((bx - ax) * k * 85 >> 10), az + ((bz - az) * k * 85 >> 10), U(.3))) return 1;
+    return 0;
+}
 /* Highest surface at or below y. */
 s32 floor_below(s32 x, s32 y, s32 z, s32 half, s8 *box) {
-    s32 best = 0; *box = -1;
+    s32 best = in_river(x, z, -U(.15)) ? WATER : 0; *box = -1;
     for (int i = 0; i < num_boxes; i++)
         if (boxes[i].y1 <= y && boxes[i].y1 > best && overlaps(&boxes[i], x, z, half)) { best = boxes[i].y1; *box = i; }
     return best;
@@ -77,6 +122,7 @@ s32 floor_below(s32 x, s32 y, s32 z, s32 half, s8 *box) {
 
 int stands_at(s32 x, s32 floor, s32 z) {
     if (x > arena || x < -arena || z > arena || z < -arena) return 0;
+    if (floor == 0 && in_river(x, z, HALF)) return 0;
     int found = floor == 0;
     for (int i = 0; i < num_boxes; i++) {
         const Box *b = &boxes[i];

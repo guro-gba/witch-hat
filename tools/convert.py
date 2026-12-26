@@ -33,6 +33,11 @@ PATH d8b478
 PATH_DARK c49c62
 SHADOW 2a7a34
 SHADOW_TOP 58a830
+WATER 3c8ce0
+WATER_L 78c0f4
+BANK 7c5434
+PLANK b47840
+PLANK_D 8a5830
 MOUNT_D 08629c
 MOUNT_L 18a4d6
 WHITE ffffff""".replace("'", "").split("\n")]
@@ -166,6 +171,26 @@ for r, hole in ((7, 0), (11, 3), (13, 8), (14, 11.5)):
             if star(-u, v, r) and not (hole and star(-u, v, hole)):
                 im[y, x] = (*rgb("fff6b0" if star(-u, v, (r + hole) / 2) else "ff89bd" if star(-u, v, r - 1) else "8452fa"), 255)
     add(im, fxmap, fb, 16, 16)
+
+# falling into the river: a ring of drops that flies up and apart
+SPLASH = [rgb(h) for h in ("f0fcff", "a4dcfc", "78c0f4")]
+sb = alloc(120, [snap(c) for c in SPLASH])
+defs.append(("SPR_SPLASH", len(frames)))
+for t in range(5):
+    im = np.zeros((48, 64, 4), np.uint8)
+    for k in range(13):
+        a = math.pi * (k + .5) / 13; reach = (18 + k * 7 % 9) * (t + 1) / 5
+        cx, cy = 31.5 + math.cos(a) * reach * 1.4, 42 - math.sin(a) * (10 + k * 5 % 13) * math.sin((t + 1) * .52) * 1.8
+        r = (3.6, 3.4, 2.8, 2.2, 1.5)[t]
+        for y in range(48):
+            for x in range(64):
+                d = math.hypot(x - cx, y - cy)
+                if d < r: im[y, x] = (*SPLASH[0 if d < r * .5 else 1 if d < r * .8 else 2], 255)
+    for y in range(48):                            # foam where she went in
+        for x in range(64):
+            d = math.hypot((x - 31.5) / (10 + 4 * t), (y - 43) / (3 + .6 * t))
+            if (.72 if t else 0) < d < 1: im[y, x] = (*SPLASH[0 if d < .9 else 1], 255)
+    add(im, {c: snap(c) for c in SPLASH}, sb, 32, 43)
 
 # training dummy: the gnome carved out of wood, on a stand (edited from the same icon)
 im = load(low, "PNG/Transperent/Icon44.png")

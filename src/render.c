@@ -12,6 +12,7 @@ typedef struct { s32 x, y, z; } Vec;      /* view space, Q8, y down */
 static u16 *page;
 static s32 cs, sn;
 static const Camera *cam;
+static int bottom = H;                    /* sprites are cut off below this line */
 static int mesh_fill;                     /* draw every other line (see-through) */
 typedef struct { s32 lx, ls, rx, rs; int rows; u32 color; } Spans;
 void fill_spans(u16 *row, const Spans *s);          /* crt0.s */
@@ -231,7 +232,7 @@ static void blit(const Frame *f, int sx, int sy, s32 scale, int flash) {
     int dw = (f->w * scale + 128) >> 8, dh = (f->h * scale + 128) >> 8;
     if (dw < 1 || dh < 1 || dw > 500 || dh > 500) return;
     int x = sx + ((f->ox * scale) >> 8), y = sy + ((f->oy * scale) >> 8);
-    int x0 = x < 0 ? 0 : x, x1 = x + dw > W ? W : x + dw, y0 = y < 0 ? 0 : y, y1 = y + dh > H ? H : y + dh;
+    int x0 = x < 0 ? 0 : x, x1 = x + dw > W ? W : x + dw, y0 = y < 0 ? 0 : y, y1 = y + dh > bottom ? bottom : y + dh;
     if (x0 >= x1 || y0 >= y1) return;
     s32 du = (f->w * recip_dy[dw]) >> 4, dv = (f->h * recip_dy[dh]) >> 4;
     s32 u = (x0 - x) * du + (du >> 1), v = (y0 - y) * dv + (dv >> 1);
@@ -274,7 +275,7 @@ static void blit(const Frame *f, int sx, int sy, s32 scale, int flash) {
 
 /* The player is always drawn 1:1 on an even column, and frames start on a word: no scaling needed. */
 static int blit_plain(const Frame *f, int sx, int sy, int flash) {
-    int x = sx + f->ox, y = sy + f->oy, y0 = y < 0 ? 0 : y, y1 = y + f->h > H ? H : y + f->h;
+    int x = sx + f->ox, y = sy + f->oy, y0 = y < 0 ? 0 : y, y1 = y + f->h > bottom ? bottom : y + f->h;
     if (x < 0 || x + f->w > W || x & 1) return 0;
     const u32 *s = (const u32 *)(sprite_data + f->off + (y0 - y) * f->w);
     int words = f->w >> 2;
@@ -300,9 +301,12 @@ static int blit_plain(const Frame *f, int sx, int sy, int flash) {
 static void draw_billboard(const Billboard *b, int is_player) {
     Vec v = to_view(b->x, b->y, b->z);
     if (is_player) {                       /* fixed distance: always 1:1 and pixel steady */
+        if (b->dip == 2) return;
+        if (b->dip) { Vec s = to_view(b->x, WATER, b->z); bottom = proj_y(&s); if (bottom > H) bottom = H; }
         const Frame *f = &frames[b->frame];
         int x = proj_x(&v) & ~1, y = proj_y(&v);
         if (!blit_plain(f, x, y, b->flash)) blit(f, x, y, 256, b->flash);
+        bottom = H;
         return;
     }
     if (v.z < (b->shadow ? U(3.8) : U(1.5)) ||   /* skip enemies crowding the camera */
@@ -358,6 +362,44 @@ static void ground(void) {
     }
 }
 
+ROM_CODE static void quad(s32 x0, s32 z0, s32 x1, s32 z1, s32 x2, s32 z2, s32 x3, s32 z3, s32 low, int color) {
+    Vec v[4] = { to_view(x0, 0, z0), to_view(x1, 0, z1), to_view(x2, low, z2), to_view(x3, low, z3) };
+    poly(v, 4, color);
+}
+/* The channel is painted onto the ground: its outline in water, then the bank facing the camera. */
+ROM_CODE static void draw_river(void) {
+    if (!num_river) return;
+    for (int i = 0; i < num_river * 2; i++) {      /* all the water first, then the banks */
+        const RiverSeg *r = &river[i % num_river];
+        s32 w = r->w;
+        Vec v[4] = { to_view(r->x0, 0, r->z0 + w), to_view(r->x1, 0, r->z1 + w), to_view(r->x1, 0, r->z1 - w), to_view(r->x0, 0, r->z0 - w) };
+        if (outcode(&v[0]) & outcode(&v[1]) & outcode(&v[2]) & outcode(&v[3])) continue;
+        if (i < num_river) {
+            poly(v, 4, C_WATER);
+            s32 len = r->x1 - r->x0, dz = r->z1 - r->z0, q = recip_dy[len >> 6] >> 6;
+            for (int k = 0; k < 3; k++) {              /* glints drifting east */
+                s32 a = (k * len / 3 + (cam->time * 5 >> 1) + k * 90) % (len - U(1.6)), b = a + U(1.6);
+                s32 off = (k - 1) * U(.8) - U(.1);
+                s32 za = r->z0 + off + (((dz * (a >> 2)) >> 4) * q >> 14), zb = r->z0 + off + (((dz * (b >> 2)) >> 4) * q >> 14);
+                Vec c = to_view(r->x0 + a, 0, za);
+                if (c.z < -U(1) || c.z > U(15) || c.x > c.z + U(2) || -c.x > c.z + U(2)) continue;
+                quad(r->x0 + a, za + 20, r->x0 + b, zb + 20, r->x0 + b, zb - 5, r->x0 + a, za - 5, 0, C_WATER_L);
+            }
+            continue;
+        }
+        s32 mid = cam->x < r->x0 ? r->z0 : cam->x > r->x1 ? r->z1 : river_mid(cam->x);
+        if (cam->z < mid + w) {                    /* in the middle, both show */
+            Vec b[4] = { v[0], v[1], v[1], v[0] }; b[2].y -= WATER; b[3].y -= WATER; poly(b, 4, C_BANK);
+        }
+        if (cam->z > mid - w) { Vec b[4] = { v[3], v[2], v[2], v[3] }; b[2].y -= WATER; b[3].y -= WATER; poly(b, 4, C_BANK); }
+    }
+    s32 z = river_mid(bridge_x), l = bridge_x - bridge_w, h = bridge_x + bridge_w, end = U(2);
+    quad(l, z + end, h, z + end, h, z - end, l, z - end, 0, C_PLANK);
+    if (cam->z < z - end) quad(l, z - end, h, z - end, h, z - end, l, z - end, -U(.15), C_PLANK_D);
+    Vec near = to_view(bridge_x, 0, z);
+    if (near.z > -U(3) && near.z < U(14)) for (s32 p = -end; p < end; p += U(.5)) quad(l, z + p + 20, h, z + p + 20, h, z + p, l, z + p, 0, C_PLANK_D);
+}
+
 /* ---- depth order ---- */
 typedef struct { s16 x0, x1, y0, y1, z0, z1, l, r; s32 dist; s8 box, bb; } Item;
 
@@ -408,6 +450,7 @@ void render_scene(u16 *pg, const Camera *c, const Billboard *bb, int nbb, const 
     fill_words(page + (HORIZON + 4) * 120, C_GRASS * 0x01010101u, 240 * 110);
    
     ground();
+    draw_river();
    
 
     int n = 0;

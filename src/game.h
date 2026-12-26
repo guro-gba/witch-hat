@@ -21,9 +21,10 @@ typedef struct {
     s8 support;        /* box it stands on or hovers over, -1 = ground */
     u8 shadow;         /* shadow radius, 1/64 unit */
     u8 flash;          /* draw as a white silhouette */
+    u8 dip;            /* the player only: 1 = hidden below the water line, 2 = not drawn */
 } Billboard;
 
-typedef struct { s32 x, y, z; u16 yaw; } Camera;
+typedef struct { s32 x, y, z; u16 yaw; u32 time; } Camera;
 
 extern const Box level_boxes[];         /* the whole level, in the cartridge */
 extern const int num_level_boxes;
@@ -50,6 +51,12 @@ extern const int num_spawns;
 #define TALL U(1.6)
 #define FOE_HEALTH 24
 #define DUMMY_HEALTH 48
+/* A river, as stretches from west to east. Water starts w to either side of the middle line. */
+typedef struct { s16 x0, z0, x1, z1, w; } RiverSeg;
+extern const RiverSeg river[];
+extern const int num_river;
+extern const s16 bridge_x, bridge_w;    /* where it can be crossed on foot: middle, half width */
+#define WATER (-U(.45))           /* height of the water */
 extern const s32 arena;           /* nobody walks further than this from the centre */
 extern const s32 start_x, start_z;  /* where the player begins */
 extern const u8 no_harm;          /* test builds: hits do not count */
@@ -59,8 +66,12 @@ int overlaps(const Box *b, s32 x, s32 z, s32 half);
 int blocked(s32 x, s32 y, s32 z);
 s32 floor_below(s32 x, s32 y, s32 z, s32 half, s8 *box);
 const Box *walk_blocker(s32 ax, s32 az, s32 bx, s32 bz, s32 y);
+s32 river_mid(s32 x);                     /* z of its middle line */
+int in_river(s32 x, s32 z, s32 margin);   /* margin > 0 counts the banks and the bridge's edges too */
+int on_bridge(s32 x, s32 z);
+int wades(s32 ax, s32 az, s32 bx, s32 bz); /* does the straight way from a to b get wet? */
 int stands_at(s32 x, s32 floor, s32 z);   /* room to stand there, with the floor at exactly that height? */
-#define clear_walk(...) (!walk_blocker(__VA_ARGS__))
+#define clear_walk(ax, az, bx, bz, y) (!walk_blocker(ax, az, bx, bz, y) && !wades(ax, az, bx, bz))
 int sees(s32 ax, s32 ay, s32 az, s32 bx, s32 by, s32 bz, s32 pad);
 u32 isqrt(u32 v);
 u16 bearing(s32 dx, s32 dz);

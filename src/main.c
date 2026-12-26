@@ -31,6 +31,9 @@
 #define DASH_MANA 300
 #define MAX_HEALTH 50
 #define HURT_TICKS 20
+#define DROWN_TICKS 40            /* from the splash until she is back on the bank */
+#define DROWN_DAMAGE 13           /* about a quarter: four falls are too many */
+#define SAFE_TICKS 60             /* blinking and untouchable after that */
 #define DEATH_TICKS 90            /* fade out, then restart the area */
 #define MAX_SHOTS 5
 #define BAR_TICKS 180             /* health bar stays up this long after a hit */
@@ -60,6 +63,8 @@ static struct {
     u8 grounded, coyote, buffer, moving, land, cast, swing, aim, hurt, dead;
     u8 dash, dash_buffer, dash_keys;   /* dash: ticks into it, 0 = not dashing */
     u16 dash_yaw;
+    u8 drown, safe, swing_left;       /* drown: ticks since she fell in; safe: ticks left */
+    s32 bank_x, bank_y, bank_z;       /* where she last stood well clear of the water */
     s16 health, mana;
     s8 support;
     s32 shadow_y;
@@ -85,8 +90,8 @@ static s16 lock_dir;              /* which shoulder: +1 puts her on the left */
 static u16 lock_yaw;              /* direction from the player to the target */
 
 /* Read by tools/playtest.py */
-typedef struct { u32 magic, ticks, frames, paused, grounded; s32 x, y, z; u32 yaw, facing, shots; s32 lock, ret_x, ret_y, ammo, reload, health, hp, foe_state, foe_x, foe_z, knives, mana, dash, weapon, pick, swing, h1, h2, h3, fps, load, boxes; } Debug;
-EWRAM_BSS Debug dbg;
+typedef struct { u32 magic, ticks, frames, paused, grounded; s32 x, y, z; u32 yaw, facing, shots; s32 lock, ret_x, ret_y, ammo, reload, health, hp, foe_state, foe_x, foe_z, knives, mana, dash, weapon, pick, swing, h1, h2, h3, fps, load, boxes, drown, left; } Debug;
+__attribute__((section(".ewram.first"))) Debug dbg;        /* always at 0x02000000 */
 
 /* Frame-rate counter, switched with Select in the weapon menu. Works on the console too:
    frames really shown in the last second, and the busiest frame as a share of 1/30 s. */
@@ -120,8 +125,27 @@ IWRAM_CODE static void irq(void) {
 /* ---- player movement ---- */
 static void walk(s32 dx, s32 dz) {
     s32 y = pl.y >> 8;
-    if (!blocked((pl.x + dx) >> 8, y, pl.z >> 8)) pl.x += dx;
-    if (!blocked(pl.x >> 8, y, (pl.z + dz) >> 8)) pl.z += dz;
+    int low = y < -U(.12);                         /* too deep in the channel to get over the bank */
+#define WALL(x, z) (blocked((x) >> 8, y, (z) >> 8) || (low && !in_river((x) >> 8, (z) >> 8, -U(.15))))
+    if (!WALL(pl.x + dx, pl.z)) pl.x += dx;
+    if (!WALL(pl.x, pl.z + dz)) pl.z += dz;
+}
+
+/* In the river: she goes under, and comes back where she was before, unless that was too much for her. */
+static void sink(void) {
+    if (pl.drown < 255) pl.drown++;
+    if (pl.y > -Q(2.2)) pl.y -= Q(0.05);
+    if (pl.dead || pl.drown <= DROWN_TICKS) return;
+    pl.x = pl.bank_x; pl.y = pl.bank_y; pl.z = pl.bank_z;
+    pl.drown = pl.vy = 0; pl.grounded = 1;
+    pl.hurt = HURT_TICKS; pl.safe = SAFE_TICKS;
+    cam_base = pl.y >> 8;
+}
+static void fall_in(void) {
+    pl.drown = 1; pl.vy = 0;
+    pl.dash = pl.dash_buffer = pl.cast = pl.swing = pl.aim = pl.land = pl.buffer = pl.coyote = trigger = 0;
+    if (!no_harm) pl.health -= DROWN_DAMAGE;
+    if (pl.health <= 0) { pl.health = 0; pl.dead = DEATH_TICKS; }
 }
 
 static void fall(void) {
@@ -146,6 +170,9 @@ static void fall(void) {
         } else pl.grounded = 0;
     }
     pl.shadow_y = floor_below(x, (pl.y >> 8) + 2, z, 0, &pl.support);
+    if (!pl.grounded) return;
+    if (pl.y <= WATER * 256) fall_in();
+    else if ((pl.y >> 8) > 0 || !in_river(x, z, U(.4))) { pl.bank_x = pl.x; pl.bank_y = pl.y; pl.bank_z = pl.z; }
 }
 
 /* ---- shots ---- */
@@ -250,7 +277,7 @@ static void hurt(int i, int damage) {
 }
 int player_struck(s32 x, s32 y, s32 z, int damage) {
     s32 dx = x - (pl.x >> 8), dy = y - (pl.y >> 8), dz = z - (pl.z >> 8);
-    if (pl.dead || (pl.dash && pl.dash <= DASH_SAFE) || dy < 0 || dy > TALL || dx > U(1) || dx < -U(1) || dz > U(1) || dz < -U(1) ||
+    if (pl.dead || pl.drown || pl.safe || (pl.dash && pl.dash <= DASH_SAFE) || dy < 0 || dy > TALL || dx > U(1) || dx < -U(1) || dz > U(1) || dz < -U(1) ||
         dx * dx + dz * dz > U(.45) * U(.45)) return 0;
     pl.hurt = HURT_TICKS;
     if (!no_harm) pl.health -= damage;
@@ -300,7 +327,7 @@ static void update_weapon(u32 held, u32 hit) {
             if (pl.swing > SWING_LENGTH) pl.swing = 0;
         }
         if (!ready || cooldown) return;
-        pl.swing = 1; cooldown = weapon->interval; idle = trigger = reload = 0;
+        pl.swing = 1; pl.swing_left ^= 1; cooldown = weapon->interval; idle = trigger = reload = 0;
         ammo--;
         if (lock >= 0) { pl.facing = lock_yaw; pl.aim = weapon->interval + 4; }
         return;
@@ -400,7 +427,7 @@ static void update_dash(u32 held, u32 hit) {
 static void start_area(void) {
     for (u32 i = 0; i < sizeof pl; i++) ((u8 *)&pl)[i] = 0;
     for (int i = 0; i < MAX_SHOTS; i++) shots[i].life = shots[i].boom = 0;
-    pl.x = start_x << 8; pl.z = start_z << 8;
+    pl.x = pl.bank_x = start_x << 8; pl.z = pl.bank_z = start_z << 8;
     pl.grounded = 1; pl.support = -1; pl.health = MAX_HEALTH; pl.mana = MAX_MANA;
     ammo = weapon->clip; reload = cooldown = trigger = idle = 0;
     cam.yaw = 0; cam_base = cam_side = turn_vel = 0; flip = chord = turn_ticks = 0;
@@ -417,6 +444,10 @@ static void update(u32 held, u32 hit) {
         held = hit = 0;
         if (!--pl.dead) { start_area(); return; }
     }
+    static u32 stale;                              /* directions held since before she fell in */
+    if (pl.drown) { stale = held & (KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT); held &= KEY_L | KEY_R; hit = 0; }
+    stale &= held | (pl.drown ? ~0u : 0); held &= ~stale;
+    if (pl.safe) pl.safe--;
     update_lock(held, hit);
 
     /* camera: L and R rotate, both together flip it around */
@@ -473,7 +504,7 @@ static void update(u32 held, u32 hit) {
     if (pl.buffer) pl.buffer--;
     if (pl.coyote) pl.coyote--;
     if (pl.vy > 0 && !(held & KEY_B)) pl.vy -= GRAVITY * (RELEASE_GRAVITY - 1);   /* let go early, jump lower */
-    fall();
+    if (pl.drown) sink(); else fall();
     if (pl.land) pl.land--;
 
     update_weapon(held, hit);
@@ -484,7 +515,7 @@ static void update(u32 held, u32 hit) {
     world_load(pl.x >> 8, pl.z >> 8, 0);
     pl.anim++;
 
-    s32 want = pl.y >> 8;
+    s32 want = pl.drown ? cam_base : pl.y >> 8;
     if (!pl.grounded) {
         want = cam_base;
         if ((pl.y >> 8) < want) want = pl.y >> 8;
@@ -500,8 +531,8 @@ static int player_frame(void) {
     int state, f, dir = ((u16)(pl.facing - cam.yaw + 0x1000)) >> 13;
     if (pl.dash && !pl.dead) return SPR_DASH + dir * 9 + 2 + (pl.dash - 1) * 6 / DASH_TICKS;
     if (pl.swing && !pl.dead) return SPR_ATTACK + dir * 10 + 1 + pl.swing * 8 / (SWING_LENGTH + 1);
-    if (pl.hurt || pl.dead) {
-        f = pl.dead ? 3 : (HURT_TICKS - pl.hurt) * 7 / HURT_TICKS;
+    if (pl.hurt || pl.dead || pl.drown) {
+        f = pl.dead || pl.drown ? 3 : (HURT_TICKS - pl.hurt) * 7 / HURT_TICKS;
         return SPR_HURT + dir * 7 + (f > 6 ? 6 : f);
     }
     if (!pl.grounded && !pl.coyote) state = 2;
@@ -663,10 +694,11 @@ static void set_paused(int p) {
     for (int i = 0; i < OBJ_PAL_LEN; i++) OBJ_PAL[16 + i] = p ? (obj_pal[i] >> 1) & 0x3def : obj_pal[i];
 }
 
-/* The hammer sweeps left to right around her, leaving sparks behind. */
+/* The hammer sweeps around her, one way and then the other, leaving sparks behind. */
 static s32 sweep(int t) {
     t -= 4;
-    return (t < 0 ? 0 : t > 8 ? 8 : t) * 0xE00 - 0x3800;
+    s32 a = (t < 0 ? 0 : t > 8 ? 8 : t) * 0xE00 - 0x3800;
+    return pl.swing_left ? -a : a;
 }
 static int hammer_draw(Billboard *out) {
     if (!pl.swing || pl.swing > 16) return 0;
@@ -678,7 +710,7 @@ static int hammer_draw(Billboard *out) {
         s32 r = U(1.7);
         Billboard *b = &out[n++];
         *b = (Billboard){ (pl.x >> 8) + (r * isin(a) >> 14), (pl.y >> 8) + U(1.1), (pl.z >> 8) + (r * icos(a) >> 14), 0,
-                          SPR_SPARK + i - 1, U(.2), U(.4), 256, -1, 0, 0 };
+                          SPR_SPARK + i - 1, U(.2), U(.4), 256, -1, 0, 0, 0 };
         if (i) continue;
         b->frame = SPR_HAMMER;
         if (project(&cam, b->x, b->y, b->z, &sx, &sy) && project(&cam, pl.x >> 8, (pl.y >> 8) + U(.8), pl.z >> 8, &hx, &hy))
@@ -688,11 +720,11 @@ static int hammer_draw(Billboard *out) {
 }
 
 static void draw(void) {
-    static Billboard bb[MAX_DRAWN];
+    static EWRAM_BSS Billboard bb[MAX_DRAWN];
     int n = 0;
     cam.x = (pl.x >> 8) - ((CAM_DIST * isin(cam.yaw) - cam_side * icos(cam.yaw)) >> 14);
     cam.z = (pl.z >> 8) - ((CAM_DIST * icos(cam.yaw) + cam_side * isin(cam.yaw)) >> 14);
-    cam.y = cam_base + CAM_HEIGHT;
+    cam.y = cam_base + CAM_HEIGHT; cam.time = tick;
     for (int i = 0; i < num_spawns; i++) {
         if (foes[i].health <= 0 && !(foes[i].dying & 2)) continue;
         bb[n] = enemies[i];
@@ -700,14 +732,18 @@ static void draw(void) {
     }
     Billboard *me = &bb[n++];
     *me = (Billboard){ pl.x >> 8, pl.y >> 8, pl.z >> 8, pl.shadow_y, player_frame(), U(.3), U(1.7), 256, pl.support, 38,
-                        pl.hurt > HURT_TICKS - 5 };
+                        pl.hurt > HURT_TICKS - 5, pl.drown ? 1 : pl.safe & 4 ? 2 : 0 };
+    if (pl.drown) me->shadow = 0;
+    if (pl.drown && pl.drown <= 30)                /* in front of her */
+        bb[n++] = (Billboard){ (pl.x >> 8) - (U(.4) * isin(cam.yaw) >> 14), WATER, (pl.z >> 8) - (U(.4) * icos(cam.yaw) >> 14), 0,
+                               SPR_SPLASH + (pl.drown - 1) / 6, U(.1), U(.4), 256, -1, 0, 0, 0 };
     for (int i = 0; i < MAX_SHOTS; i++) {
         const Shot *s = &shots[i];
         if (!s->life && !s->boom) continue;
         int dir = ((u16)(s->yaw - cam.yaw + 0x1000)) >> 13, f;
         f = s->boom && !s->damage ? SPR_POP + s->boom * 4 / POP_TICKS : s->boom ? SPR_IMPACT + (s->boom * 18 / 60) % 12 : SPR_COMET + dir * 8 + (s->life * 18 / 60) % 8;
         s32 front = s->boom ? U(.3) : 0;           /* bursts show in front of what was hit */
-        bb[n++] = (Billboard){ (s->x >> 8) - (front * isin(cam.yaw) >> 14), s->y >> 8, (s->z >> 8) - (front * icos(cam.yaw) >> 14), 0, f, U(.2), U(.4), s->boom && s->damage ? 150 : 256, -1, 0, 0 };
+        bb[n++] = (Billboard){ (s->x >> 8) - (front * isin(cam.yaw) >> 14), s->y >> 8, (s->z >> 8) - (front * icos(cam.yaw) >> 14), 0, f, U(.2), U(.4), s->boom && s->damage ? 150 : 256, -1, 0, 0, 0 };
     }
     n += hammer_draw(bb + n);
     n += knives_draw(bb + n);
@@ -779,7 +815,7 @@ int main(void) {
         dbg.mana = pl.mana; dbg.dash = pl.dash;
         dbg.weapon = weapon - weapons; dbg.pick = menu_pick; dbg.swing = pl.swing;
         dbg.h1 = foes[1].health; dbg.h2 = foes[2].health; dbg.h3 = foes[3].health;
-        dbg.fps = fps; dbg.load = load;
+        dbg.fps = fps; dbg.load = load; dbg.drown = pl.drown; dbg.left = pl.swing_left;
         dbg.boxes = 0;
         for (int i = 0; i < num_boxes; i++) dbg.boxes += boxes[i].x1 >= boxes[i].x0;
         dbg.shots = 0;

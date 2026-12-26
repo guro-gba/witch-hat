@@ -48,6 +48,17 @@ const PathSeg paths[] = {
     P(0, 12, -1.5, 17, .9), P(-1.5, 17, -2, 22, .9), P(-2, 22, -2, 28, .9),
 };
 const int num_paths = sizeof paths / sizeof *paths;
+#define R(a,b,c,d,w) {U(a),U(b),U(c),U(d),U(w)}
+const RiverSeg river[] = {
+    R(-32, -.5, -22, -1.5, 1.7), R(-22, -1.5, -13, -4, 1.7), R(-13, -4, -4, -2.5, 1.7), R(-4, -2.5, 4, -2.5, 1.7),
+    R(4, -2.5, 12, -4.5, 1.7), R(12, -4.5, 21, -2, 1.7), R(21, -2, 32, -3, 1.7),
+};
+#if defined PASSIVE || defined BIG_LEVEL || defined NO_RIVER      /* tests that need open ground */
+const int num_river = 0;
+#else
+const int num_river = sizeof river / sizeof *river;
+#endif
+const s16 bridge_x = 0, bridge_w = U(1.2);
 #define E(x,z,k) {U(x),U(z),k}
 const EnemySpawn spawns[] = {
     E(4, 7, KIND_GNOME),

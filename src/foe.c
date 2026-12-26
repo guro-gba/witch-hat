@@ -51,7 +51,7 @@ static void place(int i) {
     f->floor = spawn_floor(spawns[i].x, spawns[i].z);
     static const s16 looks[] = { SPR_MUSHROOM, SPR_GNOME, SPR_DUMMY };
     enemies[i] = (Billboard){ spawns[i].x, f->floor, spawns[i].z, f->floor, looks[spawns[i].kind],
-                              U(.4), U(1.2), 336, -1, 32, 0 };
+                              U(.4), U(1.2), 336, -1, 32, 0, 0 };
 }
 void foes_init(void) {
     for (int i = 0; i < num_spawns; i++) place(i);
@@ -114,6 +114,26 @@ static int follow(Foe *f) {
 /* Head for a corner of whatever stands between him and the player. */
 static int detour(Foe *f, s32 px, s32 pz) {
     s32 x = f->x >> 8, z = f->z >> 8, best = -1;
+    int on = on_bridge(x, z);
+    if (num_river && f->floor == 0 && (z > river_mid(x)) != (pz > river_mid(px)) ? 1 : on && wades(x, z, px, pz)) {
+        s32 mid = river_mid(bridge_x), end = pz > river_mid(px) ? U(2.6) : -U(2.6);     /* first his end of it, then hers */
+        s32 mine = z > river_mid(x) ? U(2.6) : -U(2.6);
+        if (!on && dist(x - bridge_x, z - mid - mine) > U(.4)) end = mine;
+        px = bridge_x; pz = mid + end;
+        if (clear_walk(x, z, px, pz, f->floor)) {
+            f->goal = (Spot){ px, pz, 1 }; f->via.ok = f->stuck = 0;
+            return 1;
+        }
+        s32 far = dist(px - x, pz - z);            /* round the river's bends, as far along as he can go directly */
+        Spot bend = { 0, 0, 0 };
+        for (int i = 1; i < num_river; i++) {
+            s32 bx = river[i].x0, bz = river[i].z0 + (mine > 0 ? river[i].w + U(.9) : -river[i].w - U(.9));
+            s32 left = dist(px - bx, pz - bz);
+            if (left + U(.3) > far || !stands(f, bx, bz) || !clear_walk(x, z, bx, bz, f->floor)) continue;
+            far = left; bend = (Spot){ bx, bz, 1 };
+        }
+        if (bend.ok) { f->goal = bend; f->via.ok = f->stuck = 0; return 1; }
+    }
     const Box *b = walk_blocker(x, z, px, pz, f->floor);
     if (!b) return 0;
     for (int k = 0; k < 4; k++) {
@@ -383,6 +403,6 @@ int knives_draw(Billboard *out) {
     for (int i = 0; i < MAX_KNIVES; i++)
         if (knives[i].life)
             out[n++] = (Billboard){ knives[i].x >> 8, knives[i].y >> 8, knives[i].z >> 8, 0,
-                                    SPR_KNIFE + (knives[i].life >> 1 & 7), U(.2), U(.4), 340, -1, 0, 0 };
+                                    SPR_KNIFE + (knives[i].life >> 1 & 7), U(.2), U(.4), 340, -1, 0, 0, 0 };
     return n;
 }

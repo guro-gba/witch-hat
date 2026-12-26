@@ -17,8 +17,8 @@ SECTIONS {
     __iwram_end = .;
   } > iwram AT > rom
   __iwram_lma = LOADADDR(.iwram);
-  .text : { *(.text .text.*) *(.rodata .rodata.*) *(.glue*) . = ALIGN(4); } > rom
+  .text : { *(.text .text.*) *(.rom_code) *(.rodata .rodata.*) *(.glue*) . = ALIGN(4); } > rom
   .bss (NOLOAD) : { __bss_start = .; *(.bss .bss.*) *(COMMON) . = ALIGN(4); __bss_end = .; } > iwram
-  .ewram (NOLOAD) : { *(.ewram) . = ALIGN(4); __ewram_end = .; } > ewram
+  .ewram (NOLOAD) : { *(.ewram.first) *(.ewram) . = ALIGN(4); __ewram_end = .; } > ewram
   /DISCARD/ : { *(.ARM.*) *(.comment) *(.init_array*) *(.fini_array*) }
 }
