@@ -345,8 +345,22 @@ def dash():
     fresh(); check("two slow taps do not dash", not dashed(play(60, lambda t, s: ["UP"] if t < 4 or 24 < t < 30 else [])))
     fresh(); check("tapping two different ways does not dash", not dashed(play(40, lambda t, s: ["LEFT"] if t < 4 else ["RIGHT"] if 8 < t < 12 else [])))
     fresh(); check("wiggling back and forth does not dash", not dashed(play(60, lambda t, s: [["LEFT"], [], ["RIGHT"], []][t // 3 % 4])))
-    fresh(); e.run(8, "B"); a = e.state(); log = play(12, lambda t, s: ["UP"] if t < 3 or 6 < t < 9 else [])
-    check("no dash in the air", not a["grounded"] and not dashed(log))
+    fresh(); log = play(40, lambda t, s: ["RIGHT"] if t < 4 else ["B"] if t < 10 else ["RIGHT", "B"] if t < 30 else [])
+    check("a tap before a jump and one after it do not dash", not dashed(log))
+
+    # --- in the air
+    def leap(when, then=()):                       # jump up, double tap up at some moment
+        fresh(); return play(110, lambda t, s: (["B"] if t < 20 else []) + (["UP"] if 0 <= t - when < 3 or 6 <= t - when < 9 else []))
+    for when, name in ((8, "rising"), (26, "falling")):
+        log = leap(when); d = [s for s in log if s["dash"]]; plain = leap(999)
+        check(f"dash while {name}: goes forward and stays level", d and not d[0]["grounded"] and d[-1]["z"] - d[0]["z"] > 3
+              and max(s["y"] for s in d) - min(s["y"] for s in d) < .05, d and (round(d[-1]["z"] - d[0]["z"], 2), d[0]["y"], d[-1]["y"]))
+        up = lambda log: sum(not s["grounded"] for s in log)
+        after = [s["y"] for s in log[log.index(d[-1]):] if not s["grounded"]]
+        check("then she falls again and lands", log[-1]["grounded"] and log[-1]["y"] == 0 and after == sorted(after, reverse=True))
+        if when == 26: check("it buys about a dash of extra time in the air", 8 <= up(log) - up(plain) <= 30, up(log) - up(plain))
+        check("costs the same", FULL - COST <= d[0]["mana"] <= FULL - COST + 2, d[0]["mana"])
+        if when == 8: snap()
 
     # --- speed, mana
     fresh(); two = lambda t: t % 8 < 4 and t < 16
@@ -372,11 +386,10 @@ def dash():
     # --- lining up and then jumping the same way
     fresh(); log = play(30, lambda t, s: ["UP"] if t < 4 else ["UP", "B"] if t > 7 else [])
     check("tap, then forward and jump together, is just a jump", not dashed(log) and log[-1]["mana"] == FULL and max(s["y"] for s in log) > 1)
-    fresh(); log = play(40, lambda t, s: ["UP"] if 8 < t < 11 or 14 < t < 17 else ["B"] if t < 5 else [])
-    check("double tap in the air does not dash on landing", not dashed(log))
-    fresh(); log = play(60, lambda t, s: ["B"] if t < 5 else ["UP"] if t > 8 and t % 6 < 3 and not s["grounded"] else ["UP"] if t > 8 and t % 6 < 3 and t < 40 else [])
-    air = next(i for i, s in enumerate(log) if not s["grounded"]); land = next(i for i in range(air, len(log)) if log[i]["grounded"])
-    check("a tap in the air and one on the ground do not dash", not dashed(log[:land + 5]))
+    fresh(); log = play(60, lambda t, s: ["B"] if t < 5 else []); air = next(i for i, s in enumerate(log) if not s["grounded"])
+    land = next(i for i in range(air, len(log)) if log[i]["grounded"])
+    fresh(); log = play(60, lambda t, s: ["B"] if t < 5 else ["UP"] if land - 7 <= t < land - 4 or land + 2 <= t < land + 5 else [])
+    check("a tap in the air and one on the ground do not dash", not dashed(log) and log[land - 4]["z"] > log[0]["z"], land)
 
     # --- dashing straight into the first knife: only the untouchable start of the dash can get through
     line = ""
@@ -512,7 +525,8 @@ def river():
     check("jumping in puts her back where she jumped from", out and abs(out["z"] - a["z"]) < .3 and out["x"] == a["x"], (a["z"], out and out["z"]))
     bank(z=-4.9); log = play(50, lambda t, s: ["UP"] + (["B"] if t < 45 else [])); s = log[-1]
     check("a good jump clears it", s["z"] > -1 and not any(s["drown"] for s in log), s["z"])
-    bank(z=-5); log = play(80, lambda t, s: ["UP"] if t < 3 or 6 <= t < 60 else []); check("a dash does not", any(s["dash"] for s in log) and any(s["drown"] for s in log))
+    bank(z=-5); log = play(80, lambda t, s: ["UP"] if t < 3 or 6 <= t < 40 else []); check("so does a dash", any(s["dash"] for s in log) and not any(s["drown"] for s in log) and log[-1]["z"] > -1, log[-1]["z"])
+    bank(z=-6.4); log = play(80, lambda t, s: ["UP"] if t < 3 or 6 <= t < 9 else []); check("unless it ends over the water", any(s["dash"] for s in log) and any(s["drown"] for s in log))
     e = Emu(live); e.run(30); log = play(80, lambda t, s: ["UP"]); check("the bridge is safe", log[-1]["z"] > 1 and not any(s["drown"] for s in log))
     bank(); falls = 0; log = [e.state()]; dead = 0
     for t in range(1500):                          # over and over

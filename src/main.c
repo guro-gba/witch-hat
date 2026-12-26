@@ -151,7 +151,8 @@ static void fall_in(void) {
 static void fall(void) {
     s32 old = pl.y, x = pl.x >> 8, z = pl.z >> 8;
     s8 box;
-    pl.vy -= GRAVITY;
+    if (pl.dash) pl.vy = 0;                        /* a dash stays level, also over a drop */
+    else pl.vy -= GRAVITY;
     if (pl.vy < -MAX_FALL) pl.vy = -MAX_FALL;
     pl.y += pl.vy;
     if (pl.vy > 0) {
@@ -395,9 +396,10 @@ static u32 double_tap(u32 held, u32 hit) {
     static const u16 keys[4] = { KEY_RIGHT, KEY_LEFT, KEY_UP, KEY_DOWN };   /* opposites side by side */
     static u32 at[4];                              /* when each was last pressed */
     u32 found = 0, before[4];
-    if (!pl.grounded) {                            /* both taps have to be on the ground */
-        for (int i = 0; i < 4; i++) at[i] = 0;
-        return 0;
+    static u8 ground;
+    if (ground != pl.grounded) {                   /* both taps on the ground, or both in the air: a tap */
+        for (int i = 0; i < 4; i++) at[i] = 0;     /* to line up before a jump must not turn it into a dash */
+        ground = pl.grounded;
     }
     for (int i = 0; i < 4; i++) before[i] = at[i];
     for (int i = 0; i < 4; i++) {
@@ -416,10 +418,10 @@ static void update_dash(u32 held, u32 hit) {
     if (keys) { pl.dash_keys = keys; pl.dash_buffer = DASH_BUFFER; }
     if (pl.mana < MAX_MANA) pl.mana++;
     if (pl.dash && ++pl.dash > DASH_TICKS) pl.dash = 0;
-    if ((hit & KEY_B) || pl.buffer) pl.dash_buffer = 0;            /* a jump at the same moment wins */
+    if (((hit & KEY_B) || pl.buffer) && pl.coyote) pl.dash_buffer = 0;            /* a jump at the same moment wins */
     if (!pl.dash_buffer) return;
     pl.dash_buffer--;
-    if (pl.dash || !pl.grounded || pl.mana < DASH_MANA || !pad_yaw(pl.dash_keys, &pl.dash_yaw)) return;
+    if (pl.dash || pl.mana < DASH_MANA || !pad_yaw(pl.dash_keys, &pl.dash_yaw)) return;
     pl.dash = 1; pl.mana -= DASH_MANA;
     pl.dash_buffer = pl.cast = pl.swing = pl.aim = pl.land = 0;
 }

@@ -13,7 +13,7 @@ goes back to his post if you lead him too far away, and returns a few seconds af
 | D-pad | Run in 8 directions, relative to the camera |
 | L / R | Rotate the camera left / right |
 | L + R | Flip the camera 180° |
-| D-pad, tapped twice | Dash that way: fast, briefly untouchable, no shooting. Costs half the mana, which refills in 10 seconds |
+| D-pad, tapped twice | Dash that way, on the ground or in the air, without falling: fast, briefly untouchable, no shooting. Costs half the mana, which refills in 10 seconds |
 | B | Jump (the longer you hold, the higher she goes) |
 | A | Attack with the current weapon, hold to keep going |
 | Select | Lock on to the most centred enemy; press again for the next one |
@@ -30,7 +30,7 @@ Reloads are automatic and ammo is endless. A weapon also reloads after 3 seconds
 attacking, and every time it is swapped in. Three wooden dummies near the south-west cliffs are
 there to practise on.
 
-A river crosses the map. It can be jumped, or crossed by the bridge on the path. Falling in costs a
+A river crosses the map. It can be jumped or dashed over, or crossed by the bridge on the path. Falling in costs a
 quarter of her health and puts her back where she last stood; without enough health left, she dies
 and the area starts over. Gnomes only cross by the bridge.
 
