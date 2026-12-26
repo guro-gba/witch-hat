@@ -18,6 +18,7 @@ goes back to his post if you lead him too far away, and returns a few seconds af
 | A | Attack with the current weapon, hold to keep going |
 | Select | Lock on to the most centred enemy; press again for the next one |
 | Select (hold) | Let go of the target |
+| Start, then Select | Frame-rate counter on or off |
 | Start | Pause and choose a weapon: d-pad to pick, Start or A to confirm, B to back out |
 
 | Weapon | Damage | Uses before a reload | |
@@ -49,7 +50,16 @@ Play-test with scripted button presses in mGBA:
 
 - `src/main.c`: input, movement, shots, camera, HUD. Tuning values and the weapon table are at the top.
 - `src/foe.c`: enemy behaviour and thrown knives. Tuning values are at the top.
-- `src/world.c`: collision and line of sight, shared by the player and enemies.
+- `src/world.c`: loads the platforms around the player into fast RAM; collision and line of sight.
 - `src/level.c`: platforms, path and enemy positions.
 - `src/render.c`: the polygon renderer. It runs from fast RAM in mode 4, at 30 fps.
 - `tools/convert.py`: turns the sprite packs into 15-colour GBA data.
+
+## Performance budget
+
+The counter shows frames per second, and below it the busiest frame of the last second as a share
+of the time available. Above 100% a frame is dropped. In mGBA a normal fight peaks at about 80%,
+and `make test` checks that five gnomes at once still run at 30 fps.
+
+- A level holds up to 1024 platforms and 16 enemies, and reaches 124 units from its centre.
+- The nearest 40 platforms are loaded at a time: within 56 units, or 80 for cliffs.

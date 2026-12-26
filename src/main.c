@@ -85,13 +85,20 @@ static s16 lock_dir;              /* which shoulder: +1 puts her on the left */
 static u16 lock_yaw;              /* direction from the player to the target */
 
 /* Read by tools/playtest.py */
-typedef struct { u32 magic, ticks, frames, paused, grounded; s32 x, y, z; u32 yaw, facing, shots; s32 lock, ret_x, ret_y, ammo, reload, health, hp, foe_state, foe_x, foe_z, knives, mana, dash, weapon, pick, swing, h1, h2, h3; } Debug;
+typedef struct { u32 magic, ticks, frames, paused, grounded; s32 x, y, z; u32 yaw, facing, shots; s32 lock, ret_x, ret_y, ammo, reload, health, hp, foe_state, foe_x, foe_z, knives, mana, dash, weapon, pick, swing, h1, h2, h3, fps, load, boxes; } Debug;
 EWRAM_BSS Debug dbg;
+
+/* Frame-rate counter, switched with Select in the weapon menu. Works on the console too:
+   frames really shown in the last second, and the busiest frame as a share of 1/30 s. */
+#define TIMER_FRAME 8778          /* two screen refreshes in timer steps of 64 cycles */
+static u8 show_fps, fps, fps_frames;
+static u16 load, load_max, waited;
+static u32 fps_from;
 
 static volatile u32 vblanks, keys_seen;   /* keys_seen: held at any VBlank since last read */
 static volatile u8 flip_ready;
 static u16 dispcnt = 4 | 1 << 6 | 1 << 10 | 1 << 12;   /* mode 4, 1D OBJ, BG2, OBJ */
-#define NUM_OBJ 27
+#define NUM_OBJ 33
 static u16 oam_buf[NUM_OBJ * 4];
 static u16 sky[160];                /* DMA0 cannot read the cartridge, so keep a copy in RAM */
 
@@ -185,13 +192,8 @@ static s32 player_dist(const Billboard *t) {
     return isqrt(dx * dx + dz * dz);
 }
 static int in_sight(const Billboard *t) {
-    s32 ty = t->y + U(.9);
-    for (int i = 8; i < 32; i++) {                 /* boxes right by the camera are drawn see-through */
-        s32 x = cam.x + ((t->x - cam.x) * i >> 5), y = cam.y + ((ty - cam.y) * i >> 5), z = cam.z + ((t->z - cam.z) * i >> 5);
-        for (int b = 0; b < num_boxes; b++)
-            if (y > boxes[b].y0 && y < boxes[b].y1 && overlaps(&boxes[b], x, z, 0)) return 0;
-    }
-    return 1;
+    s32 ty = t->y + U(.9);                         /* boxes right by the camera are drawn see-through */
+    return sees(cam.x + ((t->x - cam.x) >> 2), cam.y + ((ty - cam.y) >> 2), cam.z + ((t->z - cam.z) >> 2), t->x, ty, t->z, 0);
 }
 /* Most centred visible enemy that is not in `skip`; near-ties go to the one closest to the player.
    Enemies that were on screen earlier in this lock stay eligible after the camera turns away. */
@@ -250,7 +252,8 @@ int player_struck(s32 x, s32 y, s32 z, int damage) {
     s32 dx = x - (pl.x >> 8), dy = y - (pl.y >> 8), dz = z - (pl.z >> 8);
     if (pl.dead || (pl.dash && pl.dash <= DASH_SAFE) || dy < 0 || dy > TALL || dx > U(1) || dx < -U(1) || dz > U(1) || dz < -U(1) ||
         dx * dx + dz * dz > U(.45) * U(.45)) return 0;
-    pl.health -= damage; pl.hurt = HURT_TICKS;
+    pl.hurt = HURT_TICKS;
+    if (!no_harm) pl.health -= damage;
     if (pl.health <= 0) { pl.health = 0; pl.dead = DEATH_TICKS; }
     return 1;
 }
@@ -403,6 +406,7 @@ static void start_area(void) {
     cam.yaw = 0; cam_base = cam_side = turn_vel = 0; flip = chord = turn_ticks = 0;
     lock = -1; lock_seen = lock_pool = sel_ticks = 0;
     for (int i = 0; i < MAX_BB; i++) bar_ticks[i] = 0;
+    world_load(start_x, start_z, 1);
     foes_init();
 }
 
@@ -477,6 +481,7 @@ static void update(u32 held, u32 hit) {
     if (pl.hurt) pl.hurt--;
     foes_update(pl.x >> 8, pl.y >> 8, pl.z >> 8);
     update_shots();
+    world_load(pl.x >> 8, pl.z >> 8, 0);
     pl.anim++;
 
     s32 want = pl.y >> 8;
@@ -619,8 +624,27 @@ static void weapon_menu(void) {
     }
 }
 
+static void fps_draw(void) {
+    int x = show_fps ? 222 : 240, l = load > 999 ? 999 : load;
+    put_obj(27, x, 2, 8, 8, 0, 0, OBJ_TINY0 + fps / 10, 0, fps < 29 ? 2 : 0);
+    put_obj(28, x + 4, 2, 8, 8, 0, 0, OBJ_TINY0 + fps % 10, 0, fps < 29 ? 2 : 0);
+    put_obj(29, l > 99 ? x - 4 : 240, 9, 8, 8, 0, 0, OBJ_TINY0 + l / 100, 0, 2);
+    put_obj(30, x, 9, 8, 8, 0, 0, OBJ_TINY0 + l / 10 % 10, 0, l > 99 ? 2 : 0);
+    put_obj(31, x + 4, 9, 8, 8, 0, 0, OBJ_TINY0 + l % 10, 0, l > 99 ? 2 : 0);
+    put_obj(32, x + 8, 9, 8, 8, 0, 0, OBJ_TINY10, 0, 0);
+}
+static void fps_count(u32 now, u16 busy) {
+    fps_frames++;
+    if (busy > load_max) load_max = busy;
+    if (now - fps_from < 60) return;
+    fps = (fps_frames * 60 + 30) / (now - fps_from);
+    load = load_max * 100 / TIMER_FRAME;
+    fps_from = now; fps_frames = load_max = 0;
+}
+
 static void hud(void) {
     reticle();
+    fps_draw();
     combat_hud();
     put_obj(0, 0, 0, 64, 32, 1, 3, OBJ_HUD, 0, 0);
     weapon_menu();
@@ -664,7 +688,7 @@ static int hammer_draw(Billboard *out) {
 }
 
 static void draw(void) {
-    static Billboard bb[MAX_BB + 1 + MAX_SHOTS + 6 + 4];
+    static Billboard bb[MAX_DRAWN];
     int n = 0;
     cam.x = (pl.x >> 8) - ((CAM_DIST * isin(cam.yaw) - cam_side * icos(cam.yaw)) >> 14);
     cam.z = (pl.z >> 8) - ((CAM_DIST * icos(cam.yaw) + cam_side * isin(cam.yaw)) >> 14);
@@ -687,7 +711,9 @@ static void draw(void) {
     }
     n += hammer_draw(bb + n);
     n += knives_draw(bb + n);
+    u16 from = TM3COUNT;
     while (flip_ready) ;                           /* previous frame not on screen yet */
+    waited = TM3COUNT - from;
     hud();
     render_scene((u16 *)(dispcnt & 1 << 4 ? 0x06000000 : 0x0600A000), &cam, bb, n, me);
     if (!paused) {                                 /* fade out when defeated */
@@ -699,7 +725,12 @@ static void draw(void) {
 }
 
 int main(void) {
-    DISPCNT = 1 << 7;
+    /* a flash cartridge's menu may have left things switched on */
+    IME = 0; DISPCNT = 1 << 7;
+    for (int i = 0; i < 4; i++) { REG16(0x0BA + i * 12) = 0; REG16(0x102 + i * 4) = 0; }      /* DMA, timers */
+    for (int i = 0x010; i < 0x056; i += 2) REG16(i) = 0;                 /* scrolling, windows, blending */
+    REG16(0x020) = REG16(0x026) = 256;                                   /* landscape layer drawn 1:1 */
+    TM3CNT = 1 << 7 | 1;
     for (int i = 0; i < 256; i++) BG_PAL[i] = bg_pal[i];
     for (int i = 0; i < OBJ_PAL_LEN; i++) OBJ_PAL[i] = OBJ_PAL[16 + i] = OBJ_PAL[32 + i] = obj_pal[i];
     OBJ_PAL[32 + 2] = obj_pal[14];
@@ -722,6 +753,7 @@ int main(void) {
         u32 now;
         while ((now = vblanks) - seen < 2) ;          /* steady 30 fps; logic still steps at 60 Hz */
         int steps = now - seen; seen = now;
+        u16 from = TM3COUNT;
         if (steps > 4) steps = 4;
         u32 held = ~KEYINPUT & 0x3ff; pressed = (held | keys_seen) & ~prev; keys_seen = 0; prev = held;
         if (paused) {
@@ -731,12 +763,14 @@ int main(void) {
                 if (!(pressed & KEY_B)) switch_weapon(menu_pick);          /* B backs out */
                 set_paused(0);
                 mute = KEY_A | KEY_B; pressed = 0;                         /* until let go */
-            } else if (pressed) draw();
+            } else if (pressed) { if (pressed & KEY_SELECT) show_fps ^= 1; draw(); }
+            fps_from = now - 2; fps_frames = load_max = 0;
         } else if (pressed & KEY_START) { menu_pick = weapon - weapons; set_paused(1); draw(); }
         mute &= held; held &= ~mute;
         if (!paused) {
             for (int i = 0; i < steps; i++) { update(held, pressed); pressed = 0; }
             draw();
+            fps_count(now, TM3COUNT - from - waited);
         }
         dbg.ticks = tick; dbg.paused = paused; dbg.grounded = pl.grounded;
         dbg.x = pl.x; dbg.y = pl.y; dbg.z = pl.z; dbg.yaw = cam.yaw; dbg.facing = pl.facing;
@@ -745,6 +779,9 @@ int main(void) {
         dbg.mana = pl.mana; dbg.dash = pl.dash;
         dbg.weapon = weapon - weapons; dbg.pick = menu_pick; dbg.swing = pl.swing;
         dbg.h1 = foes[1].health; dbg.h2 = foes[2].health; dbg.h3 = foes[3].health;
+        dbg.fps = fps; dbg.load = load;
+        dbg.boxes = 0;
+        for (int i = 0; i < num_boxes; i++) dbg.boxes += boxes[i].x1 >= boxes[i].x0;
         dbg.shots = 0;
         for (int i = 0; i < MAX_SHOTS; i++) dbg.shots += shots[i].life != 0;
     }

@@ -18,6 +18,8 @@ typedef volatile u16 vu16; typedef volatile u32 vu32;
 #define DMA3SAD REG32(0x0D4)
 #define DMA3DAD REG32(0x0D8)
 #define DMA3CNT REG32(0x0DC)
+#define TM3COUNT REG16(0x10C)
+#define TM3CNT REG16(0x10E)
 #define KEYINPUT REG16(0x130)
 #define IE REG16(0x200)
 #define IF REG16(0x202)

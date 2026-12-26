@@ -25,17 +25,21 @@ build/gfx.o: build/gfx.c
 build/crt0.o: src/crt0.s build/gfx.h
 	$(CROSS)gcc -mcpu=arm7tdmi -c $< -o $@
 
-# Test variants: one gnome that stands still, and the old crowd of enemies, also standing still.
+# Test variants: one gnome that stands still; the old crowd of enemies, also standing still;
+# a fight with five gnomes; and a much bigger level.
+TESTS := build/passive.gba build/many.gba build/crowd.gba build/big.gba
 build/passive.gba: VARIANT = -DPASSIVE
 build/many.gba: VARIANT = -DPASSIVE -DMANY_ENEMIES
-build/passive.gba build/many.gba: build/game.elf src/level.c
+build/crowd.gba: VARIANT = -DCROWD
+build/big.gba: VARIANT = -DBIG_LEVEL
+$(TESTS): build/game.elf src/level.c
 	$(CROSS)gcc $(CFLAGS) -mthumb $(VARIANT) -c src/level.c -o $(@:.gba=-level.o)
 	$(CROSS)gcc -mcpu=arm7tdmi -mthumb -mthumb-interwork -nostartfiles -T gba.ld -o $(@:.gba=.elf) $(OBJ:build/level.o=$(@:.gba=-level.o)) -lgcc
 	$(CROSS)objcopy -O binary $(@:.gba=.elf) $@
 	python3 tools/gbafix.py $@
 
-test: witch-hat.gba build/passive.gba build/many.gba
-	python3 tools/playtest.py witch-hat.gba build/passive.gba build/many.gba build/screens.png
+test: witch-hat.gba $(TESTS)
+	python3 tools/playtest.py witch-hat.gba $(TESTS) build/screens.png
 
 .PHONY: clean test
 clean:

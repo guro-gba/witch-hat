@@ -25,8 +25,12 @@ typedef struct {
 
 typedef struct { s32 x, y, z; u16 yaw; } Camera;
 
-extern const Box boxes[];
-extern const int num_boxes;
+extern const Box level_boxes[];         /* the whole level, in the cartridge */
+extern const int num_level_boxes;
+extern Box boxes[];                     /* the part around the player, in fast RAM. A box keeps its */
+extern int num_boxes;                   /* place while it is loaded; places can be empty (x1 < x0)  */
+void world_load(s32 x, s32 z, int all); /* call every tick; all = right now, not bit by bit */
+s32 spawn_floor(s32 x, s32 z);          /* highest surface there, loaded or not */
 typedef struct { s16 x0, z0, x1, z1, w; } PathSeg;
 extern const PathSeg paths[];
 extern const int num_paths;
@@ -38,19 +42,24 @@ extern const int num_spawns;
 #define HORIZON 46
 #define CAM_DIST U(6.3)
 #define CAM_HEIGHT U(3.2)
-#define ARENA U(29)
-#define MAX_BB 16
+#define MAX_BB 16                 /* enemies in a level */
+#define MAX_DRAWN 40              /* sprites in one frame */
+#define MAX_ACTIVE 40             /* boxes loaded at once */
+#define MAX_LEVEL 1024            /* boxes in a level; positions reach 127 units from the centre */
 #define HALF U(0.35)              /* half width and height of anyone who walks */
 #define TALL U(1.6)
 #define FOE_HEALTH 24
 #define DUMMY_HEALTH 48
+extern const s32 arena;           /* nobody walks further than this from the centre */
 extern const s32 start_x, start_z;  /* where the player begins */
+extern const u8 no_harm;          /* test builds: hits do not count */
 extern const u8 foes_passive;     /* test builds: enemies stand still */
 
 int overlaps(const Box *b, s32 x, s32 z, s32 half);
 int blocked(s32 x, s32 y, s32 z);
 s32 floor_below(s32 x, s32 y, s32 z, s32 half, s8 *box);
 const Box *walk_blocker(s32 ax, s32 az, s32 bx, s32 bz, s32 y);
+int stands_at(s32 x, s32 floor, s32 z);   /* room to stand there, with the floor at exactly that height? */
 #define clear_walk(...) (!walk_blocker(__VA_ARGS__))
 int sees(s32 ax, s32 ay, s32 az, s32 bx, s32 by, s32 bz, s32 pad);
 u32 isqrt(u32 v);

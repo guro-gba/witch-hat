@@ -2,6 +2,58 @@
    Runs from fast RAM, like the renderer: enemies use these many times a tick. */
 #include "game.h"
 
+#define NEAR_BOX U(56)            /* how far away platforms and cliffs are loaded, and so drawn */
+#define NEAR_CLIFF U(80)
+
+Box boxes[MAX_ACTIVE];
+int num_boxes;                    /* places in use, counting empty ones between them */
+static EWRAM_BSS u8 loaded[MAX_LEVEL];      /* place + 1, or 0 */
+static EWRAM_BSS s16 owner[MAX_ACTIVE];     /* which box of the level each place holds */
+
+static s32 gap(s32 v, s32 lo, s32 hi) { return v < lo ? lo - v : v > hi ? v - hi : 0; }
+
+static s32 away(const Box *b, s32 x, s32 z) {
+    s32 dx = gap(x, b->x0, b->x1), dz = gap(z, b->z0, b->z1);
+    return dx > dz ? dx : dz;
+}
+
+void world_load(s32 x, s32 z, int all) {
+    static int next;
+    static const Box empty = { 32767, -32768, -32768, -32768, 32767, -32768, 0, 0 };
+    if (all) {
+        for (int i = 0; i < MAX_ACTIVE; i++) boxes[i] = empty;
+        for (int i = 0; i < num_level_boxes; i++) loaded[i] = 0;
+        num_boxes = next = 0;
+    }
+    for (int k = all || num_level_boxes < 8 ? num_level_boxes : 8; k > 0; k--) {
+        int i = next;
+        if (++next >= num_level_boxes) next = 0;
+        const Box *b = &level_boxes[i];
+        s32 d = away(b, x, z), range = b->scenery ? NEAR_CLIFF : NEAR_BOX;
+        if (loaded[i] && d > range + U(4)) {
+            boxes[loaded[i] - 1] = empty;
+            loaded[i] = 0;
+            while (num_boxes && boxes[num_boxes - 1].x1 < boxes[num_boxes - 1].x0) num_boxes--;
+        } else if (!loaded[i] && d < range) {
+            int p = 0;
+            while (p < MAX_ACTIVE && boxes[p].x1 >= boxes[p].x0) p++;
+            if (p == MAX_ACTIVE) {                 /* full: the nearest ones matter most */
+                s32 worst = d + U(2);
+                for (int j = 0; j < MAX_ACTIVE; j++) {
+                    s32 e = away(&boxes[j], x, z);
+                    if (e > worst) { worst = e; p = j; }
+                }
+                if (p == MAX_ACTIVE) continue;
+                loaded[owner[p]] = 0;
+            }
+            owner[p] = i;
+            boxes[p] = *b;
+            loaded[i] = p + 1;
+            if (p >= num_boxes) num_boxes = p + 1;
+        }
+    }
+}
+
 /* Cliffs collide at their full base so there are no gaps to slip into where two meet. */
 static inline s32 lean(const Box *b) { return b->scenery ? 0 : b->taper >> 1; }
 
@@ -10,7 +62,7 @@ int overlaps(const Box *b, s32 x, s32 z, s32 half) {
     return x + half > b->x0 + t && x - half < b->x1 - t && z + half > b->z0 + t && z - half < b->z1 - t;
 }
 int blocked(s32 x, s32 y, s32 z) {
-    if (x > ARENA || x < -ARENA || z > ARENA || z < -ARENA) return 1;
+    if (x > arena || x < -arena || z > arena || z < -arena) return 1;
     for (int i = 0; i < num_boxes; i++)
         if (y < boxes[i].y1 && y + TALL > boxes[i].y0 && overlaps(&boxes[i], x, z, HALF)) return 1;
     return 0;
@@ -20,6 +72,27 @@ s32 floor_below(s32 x, s32 y, s32 z, s32 half, s8 *box) {
     s32 best = 0; *box = -1;
     for (int i = 0; i < num_boxes; i++)
         if (boxes[i].y1 <= y && boxes[i].y1 > best && overlaps(&boxes[i], x, z, half)) { best = boxes[i].y1; *box = i; }
+    return best;
+}
+
+int stands_at(s32 x, s32 floor, s32 z) {
+    if (x > arena || x < -arena || z > arena || z < -arena) return 0;
+    int found = floor == 0;
+    for (int i = 0; i < num_boxes; i++) {
+        const Box *b = &boxes[i];
+        if (x + HALF <= b->x0 || x - HALF >= b->x1 || z + HALF <= b->z0 || z - HALF >= b->z1) continue;
+        if (floor < b->y1 && floor + TALL > b->y0 && overlaps(b, x, z, HALF)) return 0;
+        if (b->y1 <= floor + 2 && b->y1 >= floor && overlaps(b, x, z, 0)) {
+            if (b->y1 > floor) return 0;
+            found = 1;
+        }
+    }
+    return found;
+}
+s32 spawn_floor(s32 x, s32 z) {
+    s32 best = 0;
+    for (int i = 0; i < num_level_boxes; i++)
+        if (level_boxes[i].y1 > best && overlaps(&level_boxes[i], x, z, 0)) best = level_boxes[i].y1;
     return best;
 }
 

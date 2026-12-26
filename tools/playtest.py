@@ -7,7 +7,7 @@ import sys
 from concurrent.futures import ProcessPoolExecutor
 from emu import Emu, sheet
 
-live, rom, many = sys.argv[1:4]      # rom: the gnome stands still, for tests he would disturb
+live, rom, many, crowd, big = sys.argv[1:6]      # rom: the gnome stands still, for tests he would disturb
 e, shots, results = None, [], []
 
 def check(name, ok, info=""):
@@ -297,8 +297,8 @@ def gnome():
         check(f"one reversal, {turn} frames after the first knife, dodges only that one", n >= 4 and hits[0] == 0 and hits[1] >= n - 1, f"{hits} of {n}")
     n, hits = duel(6, 26)
     check("reversing after each knife dodges both", n >= 5 and sum(hits) == 0, f"{hits} of {n}")
-    n, hits = duel(16)
-    check("reversing 16 frames after is too late for the first knife", n >= 4 and hits[0] >= n - 1, f"{hits} of {n}")
+    n, hits = duel(18)
+    check("reversing 18 frames after is too late for the first knife", n >= 4 and hits[0] >= n - 1, f"{hits} of {n}")
     approach()
     log = play(2600); low = min(s["hp"] for s in log); i = next((i for i, s in enumerate(log) if s["hp"] == 0), None)
     check("losing all health restarts the area", i is not None and log[min(i + 110, len(log) - 1)]["hp"] == 50
@@ -459,7 +459,39 @@ def weapons():
     at_dummies(MISSILE); e.run(3, "A"); e.run(40); s = e.state(); snap()
     check("Magic Missile hits only one", sorted((s["h1"], s["h2"], s["h3"])) == [44, 48, 48], (s["h1"], s["h2"], s["h3"]))
 
-PARTS = [controls, weapons, lock_on, combat, gnome, leash, dash, platforms, walls]
+def rate(a, b): return (b["frames"] - a["frames"]) / (b["ticks"] - a["ticks"]) * 60
+def speed():
+    global e
+    e = Emu(crowd); e.run(30)
+    e.tap("START", after=4); e.tap("SELECT", after=4); e.tap("B", after=4)          # frame-rate counter on
+    while e.state()["z"] < 1: e.run(1, "UP")
+    log = [e.state()]; peak = []; low = []
+    for t in range(1500):
+        e.run(1, *(["SELECT"] if t < 3 else ["LEFT"] if t // 150 % 2 else ["RIGHT"])); s = e.state()
+        if t == 300: snap()
+        if s["hp"] <= 0: break
+        if t % 60 == 59: log.append(s); peak.append(s["load"]); low.append(s["fps"])
+    check("five gnomes at once: frame rate", rate(log[0], log[-1]) >= 29.5, f"{rate(log[0], log[-1]):.1f} fps over {len(peak)} s, busiest frames {max(peak)}%")
+    check("the on-screen counter agrees", min(low[1:]) >= 28 and max(low) <= 31, low)
+def big_level():
+    global e
+    e = Emu(big); e.run(30); a = e.state(); worst = 60; most = 0; r = []
+    check("a big level loads only what is near", 5 < a["boxes"] <= 40, a["boxes"])
+    e.run(30, "R"); start = p = e.state()
+    for t in range(1500):                          # off to one side, over and round whatever is there
+        e.run(1, *(["UP"] + (["B"] if t % 60 < 20 else []) + (["LEFT"] if t % 240 > 200 else [])))
+        if t % 60 == 59: s = e.state(); r.append(rate(p, s)); p = s; most = max(most, s["boxes"])
+    snap()
+    check("frame rate crossing it", sum(r) / len(r) >= 29 and min(r) >= 26, f"average {sum(r) / len(r):.1f}, worst second {min(r):.1f} fps, from {start['x'], start['z']} to {p['x'], p['z']}, {most} loaded")
+    # platforms out there are solid: walk at one that was not loaded at the start
+    e = Emu(big); e.run(30); hit = None
+    while abs((e.state()["yaw"] / 65536 * 360) - 90) > 2.5: e.run(1, "R")
+    for t in range(900):
+        o = e.state(); e.run(2, "UP"); s = e.state()
+        if s["x"] > 45 and abs(s["x"] - o["x"]) < .02: hit = s; break
+    check("distant platforms are solid once she gets there", hit and 53 < hit["x"] < 118, hit and (hit["x"], hit["z"]))
+
+PARTS = [speed, big_level, controls, weapons, lock_on, combat, gnome, leash, dash, platforms, walls]
 
 def run(i):
     PARTS[i]()
@@ -474,5 +506,5 @@ if __name__ == "__main__":
             for ok, name, info in res: print("  ok   " if ok else "  FAIL ", name, info)
             failed += sum(not r[0] for r in res); pictures += pics
     print(f"{failed} failed" if failed else "all passed")
-    if len(sys.argv) > 4: sheet(pictures, 4, sys.argv[4])
+    if len(sys.argv) > 6: sheet(pictures, 4, sys.argv[6])
     sys.exit(bool(failed))

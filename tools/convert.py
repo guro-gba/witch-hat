@@ -53,8 +53,10 @@ def add(img, cmap, base, ax, ay):
     idx = np.zeros(m.shape, np.uint8)
     for (y, x) in zip(ys, xs):
         idx[y, x] = base[cmap[tuple(int(v) for v in img[y, x, :3])]]
+    x0 -= (x0 - ax) & 1; x1 += (x0 - x1) & 3        # even offset, whole words: quick to draw
+    idx = np.pad(idx, ((0, 0), (1, 4)))[:, x0 + 1:x1 + 1]
     frames.append((len(blob), x1 - x0, y1 - y0, x0 - ax, y0 - ay))
-    blob.extend(idx[y0:y1, x0:x1].tobytes())
+    blob.extend(idx[y0:y1].tobytes())
 
 def alloc(start, colours):
     colours = sorted(set(colours))
@@ -242,6 +244,15 @@ def digit(n):
         a[y + 1:y + 1 + h, x + 1:x + 1 + w] = 2
     return outline(a)
 
+TINY = ["75557", "26227", "71747", "71717", "55711", "74717", "74757", "71122", "75757", "75717", "51245"]
+def tiny(n):
+    """3x5 digit or percent sign for the frame-rate counter."""
+    a = np.zeros((8, 8), np.uint8)
+    for y, row in enumerate(TINY[n]):
+        for x in range(3):
+            if int(row) >> (2 - x) & 1: a[y + 1, x + 1] = 2
+    return outline(a)
+
 def ammo_icon():
     a = np.zeros((16, 16), np.uint8)
     for y in range(16):
@@ -279,7 +290,7 @@ def notice():
     return outline(a)
 
 oam = [("HUD", hud), ("SLOT", slot(False)), ("SLOT_ON", slot(True)), ("NAME0", label("MAGIC MISSILE")), ("NAME1", label("STAR HAMMER")), ("RETICLE", reticle()), ("NOTICE", notice()), ("ICON0", ammo_icon()), ("ICON1", hammer_icon()),
-       *[(f"DIGIT{n}", digit(n)) for n in range(10)],
+       *[(f"DIGIT{n}", digit(n)) for n in range(10)], *[(f"TINY{n}", tiny(n)) for n in range(11)],
        ("BAR_AMMO", np.zeros((8, 32), np.uint8)), ("BAR_FOE", np.zeros((32, 32), np.uint8)),   # filled in by the game; four enemy bars
        ("CLOUD0", cloud([(2, 18, 58, 5), (8, 14, 44, 5), (16, 10, 28, 5), (24, 7, 14, 4)])),
        ("CLOUD1", cloud([(12, 18, 38, 4), (18, 15, 22, 4), (24, 12, 12, 4)]))]
@@ -294,7 +305,7 @@ for n, a in oam:
 
 c15 = lambda c: c[0] >> 3 | c[1] >> 3 << 5 | c[2] >> 3 << 10
 FOCAL = 200
-recip = [0] + [min((FOCAL << 18) // z, 0x7fffffff) for z in range(1, 2048)]
+recip = [0] + [min((FOCAL << 18) // z, 0x7fffffff) for z in range(1, 1024)]
 sky = []
 for y in range(160):
     t = min(y / 48, 1)
@@ -312,7 +323,7 @@ with open(f"{out}/gfx.h", "w") as f:
             "typedef struct { u32 off; s16 w, h, ox, oy; } Frame;\n"
             "extern const Frame frames[]; extern const u8 sprite_data[]; extern const u16 obj_tiles[], obj_tiles_end[];\n"
             "extern const u16 bg_pal[256], obj_pal[], sky_grad[160]; extern const s16 sin_tab[4096];\n"
-            "extern const s32 recip_z[2048], recip_dy[512];   /* in IWRAM */\n")
+            "extern const s32 recip_z[1024], recip_dy[512];   /* in IWRAM */\n")
     f.write(f"#define OBJ_PAL_LEN {len(objpal)}\n#define FOCAL {FOCAL}\n")
     for n, v in defs: f.write(f"#define {n} {v}\n")
     for i, (n, _) in enumerate(WORLD): f.write(f"#define C_{n} {i + 1}\n")

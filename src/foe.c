@@ -32,6 +32,8 @@
 #define FLASH_TICKS 6
 #define DYING_TICKS 24
 #define RESPAWN_TICKS 300         /* so there is always something to test on; 0 = never */
+#define SLEEP_RANGE U(48)         /* from the player: nothing to see, so no thinking */
+#define PLANS 2                   /* gnomes that may look for cover each tick */
 #define MAX_KNIVES 6
 
 Foe foes[MAX_BB];
@@ -45,12 +47,11 @@ static s32 dist(s32 dx, s32 dz) { return isqrt(dx * dx + dz * dz); }
 
 static void place(int i) {
     Foe *f = &foes[i];
-    s8 on;
     *f = (Foe){ .x = spawns[i].x << 8, .z = spawns[i].z << 8, .health = foe_max(i), .side = 1 };
-    f->floor = floor_below(spawns[i].x, U(4), spawns[i].z, 0, &on);
+    f->floor = spawn_floor(spawns[i].x, spawns[i].z);
     static const s16 looks[] = { SPR_MUSHROOM, SPR_GNOME, SPR_DUMMY };
     enemies[i] = (Billboard){ spawns[i].x, f->floor, spawns[i].z, f->floor, looks[spawns[i].kind],
-                              U(.4), U(1.2), 336, on, 32, 0 };
+                              U(.4), U(1.2), 336, -1, 32, 0 };
 }
 void foes_init(void) {
     for (int i = 0; i < num_spawns; i++) place(i);
@@ -60,8 +61,7 @@ void foes_init(void) {
 
 /* ---- walking ---- */
 static int stands(const Foe *f, s32 x, s32 z) {    /* free, and still on the same level */
-    s8 on;
-    return !blocked(x, f->floor, z) && floor_below(x, f->floor + 2, z, 0, &on) == f->floor;
+    return stands_at(x, f->floor, z);
 }
 static int step(Foe *f, s32 dx, s32 dz) {          /* Q16; slides along walls */
     int moved = 0;
@@ -150,13 +150,14 @@ static void plan(Foe *f, s32 px, s32 py, s32 pz) {
     Spot p = { side < 2 ? b->x0 + w : side == 2 ? b->x0 - SPOT_GAP : b->x1 + SPOT_GAP,
                side >= 2 ? b->z0 + d : side == 0 ? b->z0 - SPOT_GAP : b->z1 + SPOT_GAP, 1 }, via;
     if (!stands(f, p.x, p.z)) return;
-    s32 away = dist(p.x - px, p.z - pz);
+    s32 away = dist(p.x - px, p.z - pz), least = dist(p.x - x, p.z - z);   /* no route is shorter */
     int seen = sees(px, py + CHEST, pz, p.x, f->floor + HAND, p.z, U(.2));
     if (seen && (away > THROW_RANGE || away < U(3))) return;
+    if (seen ? f->best_peek.ok && least >= f->peek_cost : least > COVER_REACH || (f->best_cover.ok && least >= f->cover_cost)) return;
+    if (!seen && sees(px, py + CHEST, pz, p.x, f->floor + HAND, p.z, TUCKED)) return;
     s32 cost = route(f, &p, b, &via);
     if (cost < 0) return;
-    if (!seen && cost <= COVER_REACH && !sees(px, py + CHEST, pz, p.x, f->floor + HAND, p.z, TUCKED) &&
-         (!f->best_cover.ok || cost < f->cover_cost)) { f->best_cover = p; f->cover_cost = cost; }
+    if (!seen && cost <= COVER_REACH && (!f->best_cover.ok || cost < f->cover_cost)) { f->best_cover = p; f->cover_cost = cost; }
     if (seen && (!f->best_peek.ok || cost < f->peek_cost)) { f->best_peek = p; f->peek_cost = cost; }
 }
 
@@ -235,10 +236,17 @@ static void go_home(Foe *f) {
     else if (!detour(f, s->x, s->z)) walk_dir(f, s->x - (f->x >> 8), s->z - (f->z >> 8), WALK_SPEED);
 }
 
+static u32 may_plan;                               /* bit mask: whose turn it is to look for cover */
 static void think(Foe *f, s32 px, s32 py, s32 pz) {
     s32 dx = px - (f->x >> 8), dz = pz - (f->z >> 8), d = dist(dx, dz);
     s32 x = f->x >> 8, z = f->z >> 8;
-    int open = sees(px, py + CHEST, pz, x, f->floor + HAND, z, U(.2));
+    if (d > SLEEP_RANGE) {                         /* go straight home */
+        if (f->state != FOE_IDLE) place(f - foes);
+        return;
+    }
+    if (!((clock + (f - foes)) & 3))
+        f->open = (f->state != FOE_IDLE || d < NOTICE_RANGE) && sees(px, py + CHEST, pz, x, f->floor + HAND, z, U(.2));
+    int open = f->open;
     if (f->state == FOE_IDLE) {
         if (d < NOTICE_RANGE && open) { f->state = FOE_NOTICE; f->timer = NOTICE_TICKS; }
         return;
@@ -253,7 +261,7 @@ static void think(Foe *f, s32 px, s32 py, s32 pz) {
         f->state = FOE_RETURN; f->goal.ok = f->via.ok = 0;
         return;
     }
-    plan(f, px, py, pz);
+    if (may_plan >> (f - foes) & 1) plan(f, px, py, pz);
     if (f->cooldown) f->cooldown--;
 
     switch (f->state) {
@@ -317,6 +325,15 @@ static void update_knives(void) {
 void foes_update(s32 px, s32 py, s32 pz) {
     clock++;
     trail[clock & 31].x = px; trail[clock & 31].z = pz;
+    static u8 next;                                /* take turns among those in a fight */
+    may_plan = 0;
+    for (int n = num_spawns, left = PLANS; n > 0 && left; n--) {
+        int i = next;
+        if (++next >= num_spawns) next = 0;
+        if (foes[i].health > 0 && foes[i].state != FOE_IDLE && foes[i].state != FOE_RETURN) { may_plan |= 1u << i; left--; }
+    }
+    int k = clock % num_spawns;                    /* the box under someone may have been reloaded */
+    floor_below(enemies[k].x, foes[k].floor + 2, enemies[k].z, 0, &enemies[k].support);
     for (int i = 0; i < num_spawns; i++) {
         Foe *f = &foes[i];
         Billboard *b = &enemies[i];
