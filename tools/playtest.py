@@ -62,7 +62,7 @@ def controls():
 
     e.run(1, "A"); e.run(17); check("A shoots, even on a one-frame tap", e.state()["shots"] == 1); snap()
     e.run(90); check("shot expires", e.state()["shots"] == 0)
-    e.tap("START", after=6); a = e.state(); e.run(30, "UP", "B", "R"); b = e.state(); snap()
+    e.tap("START", after=6); a = e.state(); e.run(30, "UP", "R"); b = e.state(); snap()
     check("Start pauses everything", b["paused"] and a["ticks"] == b["ticks"] and a["z"] == b["z"] and a["yaw"] == b["yaw"])
     e.tap("START", after=6); a = e.state(); e.run(10); check("Start resumes", e.state()["ticks"] > a["ticks"] and not e.state()["paused"])
 
@@ -389,7 +389,77 @@ def dash():
     check("dashing through a knife works only when well timed", line.strip("x").strip(".") == "" and 3 <= line.count(".") <= 7
           and line[0] == line[-1] == "x", line)
 
-PARTS = [controls, lock_on, combat, gnome, leash, dash, platforms, walls]
+def weapons():
+    global e
+    MISSILE, HAMMER = 0, 1
+    def pick(*keys, after=4): e.tap("START", after=4); [e.tap(k, after=4) for k in keys]; e.tap("START", after=after)
+    def walk(x, z, near=.15):
+        for _ in range(500):
+            s = e.state(); k = (["RIGHT"] if s["x"] < x - near else ["LEFT"] if s["x"] > x + near else []) + (["UP"] if s["z"] < z - near else ["DOWN"] if s["z"] > z + near else [])
+            if not k: break
+            e.run(1, *k)
+        e.run(18)
+
+    # --- menu
+    e = Emu(rom); e.run(30); s = e.state(); check("starts with Magic Missile", s["weapon"] == MISSILE)
+    e.tap("START", after=6); a = e.state(); snap(); e.tap("RIGHT", after=6); b = e.state(); snap()
+    check("Start pauses and opens the menu, d-pad highlights", a["paused"] and b["paused"] and (a["pick"], b["pick"]) == (0, 1) and a["ticks"] == b["ticks"])
+    e.tap("DOWN", after=4); e.tap("LEFT", after=4); check("empty slots cannot be picked", e.state()["pick"] == 1)
+    e.tap("B", after=6); s = e.state(); check("B closes it without changing", not s["paused"] and s["weapon"] == MISSILE and s["ammo"] == 20 and s["reload"] == 0 and s["y"] == 0)
+    pick(); s = e.state(); check("picking the same weapon costs nothing", s["weapon"] == MISSILE and s["ammo"] == 20 and s["reload"] == 0)
+    e.tap("START", after=4); e.tap("RIGHT", after=4); e.tap("A", after=4); s = e.state()
+    check("A or Start confirms", s["weapon"] == HAMMER and not s["paused"])
+    e = Emu(rom); e.run(30); e.tap("START", after=4); e.run(60, "A"); s = e.state(); check("the press that closes the menu does not fire", s["ammo"] == 20)
+    e.run(3); e.run(30, "A"); check("the next one does", e.state()["ammo"] == 19)
+
+    # --- swapping always costs a reload
+    e = Emu(rom); e.run(30); pick("RIGHT"); log = play(100, lambda t, s: ["A"] if t < 70 else [])
+    first = next(i for i, s in enumerate(log) if s["ammo"]); wait = log[first]["ticks"] - log[0]["ticks"]
+    check("swapping weapons starts a full reload, no attacks meanwhile", log[0]["ammo"] == 0 and 66 <= wait <= 76 and log[first]["ammo"] >= 2 and not any(s["swing"] for s in log[:first]), wait)
+    pick("UP", after=2); s = e.state(); check("and again when swapping back", s["weapon"] == MISSILE and s["ammo"] == 0 and s["reload"] > 60)
+    e = Emu(rom); e.run(30); e.tap("SELECT", after=30); e.run(14, "A"); a = e.state(); pick("RIGHT", after=40); b = e.state()
+    check("a missile in flight keeps its own damage", a["shots"] == 1 and b["health"] == 20, b["health"])
+
+    # --- topping up after 3 seconds
+    e = Emu(rom); e.run(30); e.run(14, "A"); log = play(320); t0 = log[0]["ticks"]
+    began = next(s["ticks"] for s in log if s["reload"]) - t0; full = next(s["ticks"] for s in log if s["ammo"] == 20) - t0
+    check("3 seconds without attacking starts a reload", 170 <= began <= 182 and 73 <= full - began <= 77, (began, full))
+    e = Emu(rom); e.run(30); e.run(14, "A"); play(200); a = e.state(); e.run(14, "A"); b = e.state()
+    check("attacking breaks off that reload", a["reload"] > 0 and a["ammo"] == 19 and b["reload"] == 0 and b["ammo"] == 18)
+
+    # --- hammer against the lone gnome at (4, 7)
+    def at_gnome(dx, dz, face):
+        global e
+        e = Emu(rom); e.run(30); pick("RIGHT"); walk(4 + dx, 7 + dz); e.run(80); e.run(2, face); e.run(6)
+        s = e.state(); return ((s["x"] - 4) ** 2 + (s["z"] - 7) ** 2) ** .5
+    at_gnome(0, -1.9, "UP"); log = play(150, lambda t, s: ["A"])
+    hits = [(b["ticks"], a["health"] - b["health"]) for a, b in zip(log, log[1:]) if b["health"] < a["health"]]
+    check("three swings of 8 damage, two a second, defeat a gnome", [d for _, d in hits] == [8, 8, 8] and all(29 <= b[0] - a[0] <= 32 for a, b in zip(hits, hits[1:])), hits)
+    out = next(i for i, s in enumerate(log) if s["ammo"] == 0); re = next((s for s in log[out:] if s["reload"]), None)
+    check("then it has to reload", re and not any(b["ammo"] < a["ammo"] for a, b in zip(log[out:], log[out + 1:])))
+    for dz, face, hit in ((-2.7, "UP", True), (-3.5, "UP", False), (-1.9, "DOWN", False), (-1.9, "RIGHT", False)):
+        d = at_gnome(0, dz, face); e.run(30, "A"); s = e.state()
+        check(f"swing from {d:.1f} units facing {face.lower()} " + ("hits" if hit else "misses"), (s["health"] == 16) == hit and s["ammo"] == 2)
+
+    # --- three dummies, on the far side from the gnome
+    def at_dummies(weapon):
+        global e
+        e = Emu(live); e.run(30)
+        if weapon: pick("RIGHT")
+        walk(-13, -8); walk(-13, -18.9); e.run(60); e.run(2, "DOWN"); e.run(6)
+        return e.state()
+    s = at_dummies(HAMMER); check("dummies have twice the gnome's health", (s["h1"], s["h2"], s["h3"]) == (48, 48, 48))
+    e.run(30, "A"); s = e.state(); check("one swing hits all three", (s["h1"], s["h2"], s["h3"]) == (40, 40, 40), (s["h1"], s["h2"], s["h3"]))
+    log = play(200); check("dummies never fight back", log[-1]["hp"] == 50 and max(s["knives"] for s in log) == 0)
+    log = play(420, lambda t, s: ["A"]); check("dummies can be defeated", min(s["h2"] for s in log) == 0)
+    fps = lambda log: (log[-1]["frames"] - log[0]["frames"]) / (log[-1]["ticks"] - log[0]["ticks"]) * 60
+    check("frame rate, dummies filling the foreground", fps(log) >= 26, f"{fps(log):.1f} fps")
+    at_dummies(HAMMER); e.run(40, "L", "R"); e.run(24); e.run(2, "UP"); e.run(6); log = play(200, lambda t, s: ["A"]); snap()
+    check("frame rate from behind her, all three being hit", fps(log) >= 29 and log[-1]["h2"] <= 24, f"{fps(log):.1f} fps")
+    at_dummies(MISSILE); e.run(3, "A"); e.run(40); s = e.state(); snap()
+    check("Magic Missile hits only one", sorted((s["h1"], s["h2"], s["h3"])) == [44, 48, 48], (s["h1"], s["h2"], s["h3"]))
+
+PARTS = [controls, weapons, lock_on, combat, gnome, leash, dash, platforms, walls]
 
 def run(i):
     PARTS[i]()

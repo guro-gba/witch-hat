@@ -15,10 +15,19 @@ goes back to his post if you lead him too far away, and returns a few seconds af
 | L + R | Flip the camera 180° |
 | D-pad, tapped twice | Dash that way: fast, briefly untouchable, no shooting. Costs half the mana, which refills in 10 seconds |
 | B | Jump (the longer you hold, the higher she goes) |
-| A | Fire, hold to keep firing (20 rounds, then an automatic reload; ammo is endless) |
+| A | Attack with the current weapon, hold to keep going |
 | Select | Lock on to the most centred enemy; press again for the next one |
 | Select (hold) | Let go of the target |
-| Start | Pause |
+| Start | Pause and choose a weapon: d-pad to pick, Start or A to confirm, B to back out |
+
+| Weapon | Damage | Uses before a reload | |
+|---|---|---|---|
+| Magic Missile | 4 | 20 | Long range, hits the first enemy in its path |
+| Star Hammer | 8 | 3 | Short range, hits every enemy in a cone in front of her |
+
+Reloads are automatic and ammo is endless. A weapon also reloads after 3 seconds without
+attacking, and every time it is swapped in. Three wooden dummies near the south-west cliffs are
+there to practise on.
 
 While locked on, up runs at the target, left and right circle it, and shots aim at it.
 Rotating the camera with L or R also lets go.

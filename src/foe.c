@@ -46,9 +46,10 @@ static s32 dist(s32 dx, s32 dz) { return isqrt(dx * dx + dz * dz); }
 static void place(int i) {
     Foe *f = &foes[i];
     s8 on;
-    *f = (Foe){ .x = spawns[i].x << 8, .z = spawns[i].z << 8, .health = FOE_HEALTH, .side = 1 };
+    *f = (Foe){ .x = spawns[i].x << 8, .z = spawns[i].z << 8, .health = foe_max(i), .side = 1 };
     f->floor = floor_below(spawns[i].x, U(4), spawns[i].z, 0, &on);
-    enemies[i] = (Billboard){ spawns[i].x, f->floor, spawns[i].z, f->floor, spawns[i].kind ? SPR_GNOME : SPR_MUSHROOM,
+    static const s16 looks[] = { SPR_MUSHROOM, SPR_GNOME, SPR_DUMMY };
+    enemies[i] = (Billboard){ spawns[i].x, f->floor, spawns[i].z, f->floor, looks[spawns[i].kind],
                               U(.4), U(1.2), 336, on, 32, 0 };
 }
 void foes_init(void) {
@@ -325,7 +326,7 @@ void foes_update(s32 px, s32 py, s32 pz) {
             else if (f->respawn && !--f->respawn) place(i);
             continue;
         }
-        if (foes_passive) continue;
+        if (foes_passive || spawns[i].kind == KIND_DUMMY) continue;
         s32 ox = f->x, oz = f->z;
         think(f, px, py, pz);
         s32 hop = 0;
@@ -343,6 +344,7 @@ void foe_hurt(int i, int damage) {
     f->health -= damage;
     f->flash = FLASH_TICKS;
     if (f->health <= 0) { f->health = 0; f->dying = DYING_TICKS; f->respawn = RESPAWN_TICKS; }
+    else if (spawns[i].kind == KIND_DUMMY) return;
     else if (f->state == FOE_IDLE || (f->state == FOE_RETURN &&
              from_home(f, trail[clock & 31].x, trail[clock & 31].z) < LEASH_RANGE)) { f->state = FOE_NOTICE; f->timer = NOTICE_TICKS; }
 }

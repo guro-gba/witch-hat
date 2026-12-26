@@ -198,9 +198,11 @@ static void draw_box(const Box *b, s32 dist) {
     else if (cam->y < b->y0) poly(lo, 4, C_ROCK_BOT);
 }
 
-/* Scaled sprite drawn into the page, two pixels at a time (VRAM has no byte writes). */
+/* Scaled sprite drawn into the page, two pixels at a time (VRAM has no byte writes).
+   Rows are fetched whole into fast RAM: the cartridge is slow to read byte by byte. */
 static void blit(const Frame *f, int sx, int sy, s32 scale, int flash) {
-    static u8 cols[W + 2], white[128];
+    static u8 cols[W + 2] __attribute__((aligned(4)));
+    static u32 line[34];
     if (!f->w) return;
     int dw = (f->w * scale + 128) >> 8, dh = (f->h * scale + 128) >> 8;
     if (dw < 1 || dh < 1 || dw > 500 || dh > 500) return;
@@ -212,21 +214,37 @@ static void blit(const Frame *f, int sx, int sy, s32 scale, int flash) {
     for (int i = x0; i < x1; i++, u += du) cols[i] = u >> 16;
     const u8 *src = sprite_data + f->off;
     u16 *row = page + y0 * (W / 2);
+    u8 *s = 0;
+    int any = 0, have = -1, l = x0, r = x1;
     for (int j = y0; j < y1; j++, row += W / 2, v += dv) {
-        const u8 *s = src + (v >> 16) * f->w;
-        if (flash) {
-            for (int k = 0; k < f->w; k++) white[k] = s[k] ? C_WHITE : 0;
-            s = white;
+        if (v >> 16 != have) {
+            have = v >> 16;
+            const u8 *from = src + have * f->w;
+            const u32 *w = (const u32 *)((u32)from & ~3);
+            s = (u8 *)line + ((u32)from & 3);
+            int n = (((u32)from & 3) + f->w + 3) >> 2;
+            int first = n, last = -1;
+            for (int k = 0; k < n; k++) if ((line[k] = w[k])) { last = k; if (first == n) first = k; }
+            any = last >= 0;
+            /* only the columns between the first and last filled pixels, give or take one */
+            int skew = (u32)from & 3;
+            l = x + (((first * 4 - skew) * scale) >> 8) - 1; r = x + (((last * 4 + 4 - skew) * scale) >> 8) + 2;
+            if (l < x0) l = x0;
+            if (r > x1) r = x1;
+            if (flash) for (int k = 0; k < f->w; k++) if (s[k]) s[k] = C_WHITE;
         }
-        int i = x0;
-        if (i & 1) { u32 c = s[cols[i]]; if (c) row[i >> 1] = (row[i >> 1] & 0xff) | c << 8; i++; }
-        for (; i + 1 < x1; i += 2) {
-            u32 a = s[cols[i]], b = s[cols[i + 1]];
-            if (a && b) row[i >> 1] = a | b << 8;
-            else if (a) row[i >> 1] = (row[i >> 1] & 0xff00) | a;
-            else if (b) row[i >> 1] = (row[i >> 1] & 0xff) | b << 8;
+        if (!any) continue;
+        int i = l;
+        if (i & 1 && i < r) { u32 c = s[cols[i]]; if (c) row[i >> 1] = (row[i >> 1] & 0xff) | c << 8; i++; }
+        u16 *d = row + (i >> 1);
+        const u16 *c2 = (const u16 *)(cols + i);
+        for (int pairs = (r - i) >> 1; pairs > 0; pairs--, d++) {
+            u32 c = *c2++, a = s[c & 255], b = s[c >> 8];
+            if (a) *d = b ? a | b << 8 : (*d & 0xff00) | a;
+            else if (b) *d = (*d & 0xff) | b << 8;
         }
-        if (i < x1) { u32 c = s[cols[i]]; if (c) row[i >> 1] = (row[i >> 1] & 0xff00) | c; }
+        if (r > i) i += (r - i) & ~1;
+        if (i < r) { u32 c = s[cols[i]]; if (c) row[i >> 1] = (row[i >> 1] & 0xff00) | c; }
     }
 }
 
@@ -294,6 +312,7 @@ typedef struct { s32 x0, x1, y0, y1, z0, z1; s16 l, r; s32 dist; s8 box, bb; } I
 /* True if nothing in j can cover any part of k as seen from the camera. */
 static inline int clear_of(const Item *k, const Item *j) {
     if (k->r <= j->l || j->r <= k->l) return 1;
+    if (k->box < 0 && j->box < 0) return j->dist >= k->dist;      /* sprites: simply back to front */
     return (k->x1 <= j->x0 && cam->x <= j->x0) || (k->x0 >= j->x1 && cam->x >= j->x1) ||
            (k->z1 <= j->z0 && cam->z <= j->z0) || (k->z0 >= j->z1 && cam->z >= j->z1) ||
            (k->y1 <= j->y0 && cam->y <= j->y0) || (k->y0 >= j->y1 && cam->y >= j->y1);

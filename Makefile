@@ -16,7 +16,7 @@ build/gfx.h: tools/convert.py tools/palette.py $(PACKS)
 	python3 tools/convert.py assets/packs build
 build/gfx.c build/sprites.bin build/objtiles.bin: build/gfx.h ;
 
-build/render.o: src/render.c src/game.h src/foe.h src/gba.h build/gfx.h
+build/render.o build/world.o: build/%.o: src/%.c src/game.h src/foe.h src/gba.h build/gfx.h
 	$(CROSS)gcc $(CFLAGS) -marm -c $< -o $@
 build/%.o: src/%.c src/game.h src/foe.h src/gba.h build/gfx.h
 	$(CROSS)gcc $(CFLAGS) -mthumb -c $< -o $@

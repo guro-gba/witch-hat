@@ -37,19 +37,27 @@
 
 typedef struct {
     u8 damage, clip, interval, reload;   /* interval: ticks between shots; reload: ticks */
-    u8 life;                             /* range = speed * life */
+    u8 life;                             /* projectile range = speed * life */
     s32 speed;
+    s16 reach;                           /* melee: hits everything this close (Q8) in a cone... */
+    u16 cone;                            /* ...this far to either side; reach 0 = shoots instead */
 } Weapon;
 static const Weapon weapons[] = {
-    { 4, 20, 40, 75, 35, Q(0.30) },      /* default wand: 1.5 shots a second, 10.5 units range, endless ammo */
+    { 4, 20, 40, 75, 35, Q(0.30), 0, 0 },       /* Magic Missile: 1.5 shots a second, 10.5 units range */
+    { 8, 3, 30, 75, 0, 0, U(2.6), 0x2AAB },     /* Star Hammer: 2 swings a second, 60 degrees either side */
 };
+#define NUM_WEAPONS 2
+#define IDLE_RELOAD 180           /* this long without attacking tops up the weapon */
+#define SWING_HIT 8               /* ticks from the press to the blow */
+#define SWING_LENGTH 20
 
-typedef struct { s32 x, y, z, vx, vy, vz; u16 yaw; u8 life, boom; } Shot;
+typedef struct { s32 x, y, z, vx, vy, vz; u16 yaw; u8 life, boom, damage; } Shot;   /* a boom without damage is a hammer blow */
+#define POP_TICKS 16
 
 static struct {
     s32 x, y, z, vy;              /* Q16 */
     u16 facing;
-    u8 grounded, coyote, buffer, moving, land, cast, aim, hurt, dead;
+    u8 grounded, coyote, buffer, moving, land, cast, swing, aim, hurt, dead;
     u8 dash, dash_buffer, dash_keys;   /* dash: ticks into it, 0 = not dashing */
     u16 dash_yaw;
     s16 health, mana;
@@ -60,8 +68,9 @@ static struct {
 static Shot shots[MAX_SHOTS];
 static const Weapon *weapon = weapons;
 static u8 ammo, reload, cooldown, trigger;    /* trigger: buffered press of A */
-static s8 bar_foe = -1;
-static u8 bar_ticks;
+static u8 idle;                   /* ticks since the last attack */
+static u8 menu_pick;              /* weapon highlighted in the menu */
+static u8 bar_ticks[MAX_BB];      /* how much longer each enemy's health bar shows */
 static Camera cam;
 static s32 cam_base, turn_vel, flip_left;
 static u16 turn_from;             /* camera angle when the current turn began */
@@ -76,13 +85,13 @@ static s16 lock_dir;              /* which shoulder: +1 puts her on the left */
 static u16 lock_yaw;              /* direction from the player to the target */
 
 /* Read by tools/playtest.py */
-typedef struct { u32 magic, ticks, frames, paused, grounded; s32 x, y, z; u32 yaw, facing, shots; s32 lock, ret_x, ret_y, ammo, reload, health, hp, foe_state, foe_x, foe_z, knives, mana, dash; } Debug;
+typedef struct { u32 magic, ticks, frames, paused, grounded; s32 x, y, z; u32 yaw, facing, shots; s32 lock, ret_x, ret_y, ammo, reload, health, hp, foe_state, foe_x, foe_z, knives, mana, dash, weapon, pick, swing, h1, h2, h3; } Debug;
 EWRAM_BSS Debug dbg;
 
 static volatile u32 vblanks, keys_seen;   /* keys_seen: held at any VBlank since last read */
 static volatile u8 flip_ready;
 static u16 dispcnt = 4 | 1 << 6 | 1 << 10 | 1 << 12;   /* mode 4, 1D OBJ, BG2, OBJ */
-#define NUM_OBJ 13
+#define NUM_OBJ 27
 static u16 oam_buf[NUM_OBJ * 4];
 static u16 sky[160];                /* DMA0 cannot read the cartridge, so keep a copy in RAM */
 
@@ -146,8 +155,9 @@ static void fire(void) {
         if (s->life || s->boom) continue;
         s32 sx = isin(yaw), cz = icos(yaw);
         *s = (Shot){ pl.x + sx * 2, pl.y + Q(0.8), pl.z + cz * 2, (weapon->speed >> 8) * sx >> 6, vy, (weapon->speed >> 8) * cz >> 6,
-                     yaw, weapon->life, 0 };
-        cooldown = weapon->interval;
+                     yaw, weapon->life, 0, weapon->damage };
+        cooldown = weapon->interval; idle = 0;
+        reload = 0;                                /* firing breaks off a top-up */
         if (!--ammo) reload = weapon->reload;
         return;
     }
@@ -156,7 +166,7 @@ static void hurt(int i, int damage);
 static void update_shots(void) {
     for (int i = 0; i < MAX_SHOTS; i++) {
         Shot *s = &shots[i];
-        if (s->boom) { if (++s->boom >= 40) s->boom = 0; continue; }
+        if (s->boom) { if (++s->boom >= (s->damage ? 40 : POP_TICKS)) s->boom = 0; continue; }
         if (!s->life) continue;
         s->x += s->vx; s->y += s->vy; s->z += s->vz;
         s32 x = s->x >> 8, y = s->y >> 8, z = s->z >> 8;
@@ -164,7 +174,7 @@ static void update_shots(void) {
         for (int b = 0; b < num_boxes; b++)
             hit |= y > boxes[b].y0 && y < boxes[b].y1 && overlaps(&boxes[b], x, z, U(.15));
         int foe = foe_at(x, y, z);
-        if (foe >= 0) { hurt(foe, weapon->damage); s->life = 0; s->boom = 1; continue; }
+        if (foe >= 0) { hurt(foe, s->damage); s->life = 0; s->boom = 1; continue; }
         if (hit) { s->x -= s->vx * 2; s->y -= s->vy * 2; s->z -= s->vz * 2; s->life = 0; s->boom = 1; }
     }
 }
@@ -231,9 +241,9 @@ static void next_lock(void) {
 }
 static void hurt(int i, int damage) {
     foe_hurt(i, damage);
-    bar_foe = i; bar_ticks = BAR_TICKS;
+    bar_ticks[i] = BAR_TICKS;
     if (foes[i].health > 0) return;
-    bar_ticks = 30;
+    bar_ticks[i] = 30;
     if (lock == i) set_lock(find_target(1 << i));  /* on to the next one, if any */
 }
 int player_struck(s32 x, s32 y, s32 z, int damage) {
@@ -243,6 +253,64 @@ int player_struck(s32 x, s32 y, s32 z, int damage) {
     pl.health -= damage; pl.hurt = HURT_TICKS;
     if (pl.health <= 0) { pl.health = 0; pl.dead = DEATH_TICKS; }
     return 1;
+}
+/* Star Hammer: hit everything in the cone at once, but not through walls. */
+static void strike(void) {
+    s32 x = pl.x >> 8, y = pl.y >> 8, z = pl.z >> 8;
+    if (lock >= 0) pl.facing = lock_yaw;
+    for (int i = 0; i < num_spawns; i++) {
+        const Billboard *t = &enemies[i];
+        s32 dx = t->x - x, dz = t->z - z, dy = t->y - y;
+        if (foes[i].health <= 0 || dy > U(1.5) || dy < -U(1.5) || dx > weapon->reach || dx < -weapon->reach ||
+            dz > weapon->reach || dz < -weapon->reach) continue;
+        s32 d = isqrt(dx * dx + dz * dz);
+        s16 off = bearing(dx, dz) - pl.facing;
+        if (d > weapon->reach || (d > U(.7) && (off > weapon->cone || off < -weapon->cone))) continue;
+        if (!sees(x, y + U(.8), z, t->x, t->y + U(.7), t->z, 0)) continue;
+        Shot *burst = 0;                           /* a free slot, or the oldest burst */
+        for (int k = 0; k < MAX_SHOTS; k++) {
+            Shot *s = &shots[k];
+            if (s->life) continue;
+            if (!burst || !s->boom || (burst->boom && s->boom > burst->boom)) burst = s;
+        }
+        if (burst) *burst = (Shot){ .x = t->x << 8, .y = (t->y + U(.8)) << 8, .z = t->z << 8, .boom = 1 };
+        hurt(i, weapon->damage);
+    }
+}
+static void switch_weapon(int i) {
+    if (weapon == &weapons[i]) return;
+    weapon = &weapons[i];
+    ammo = 0; reload = weapon->reload;             /* swapping always costs a full reload */
+    cooldown = trigger = idle = pl.cast = pl.swing = 0;
+}
+static void update_weapon(u32 held, u32 hit) {
+    if (cooldown) cooldown--;
+    if (idle < IDLE_RELOAD) idle++;
+    if (reload && !--reload) ammo = weapon->clip;
+    if (!reload && !pl.swing && (!ammo || (ammo < weapon->clip && idle == IDLE_RELOAD))) reload = weapon->reload;
+    if (hit & KEY_A) trigger = 10;
+    int ready = (trigger || held & KEY_A) && ammo && !pl.dash;
+    if (trigger) trigger--;
+    if (weapon->reach) {
+        if (pl.swing) {
+            if (++pl.swing == SWING_HIT) strike();
+            if (pl.swing > SWING_LENGTH) pl.swing = 0;
+        }
+        if (!ready || cooldown) return;
+        pl.swing = 1; cooldown = weapon->interval; idle = trigger = reload = 0;
+        ammo--;
+        if (lock >= 0) { pl.facing = lock_yaw; pl.aim = weapon->interval + 4; }
+        return;
+    }
+    /* standing shots have a wind-up that is hidden inside the cooldown */
+    ready = ready && !(pl.cast && pl.cast < CAST_RELEASE);
+    int still = !pl.moving && pl.grounded;
+    if (pl.cast) {
+        if (++pl.cast == CAST_RELEASE && ammo) fire();
+        if (pl.cast > CAST_LENGTH || (pl.cast > CAST_RELEASE && !still)) pl.cast = 0;
+    }
+    if (ready && still && cooldown < CAST_RELEASE) { pl.cast = 1; trigger = 0; }
+    else if (ready && !still && !cooldown) { fire(); pl.cast = 0; trigger = 0; }
 }
 static void update_lock(u32 held, u32 hit) {
     if (lock < 0) {
@@ -323,7 +391,7 @@ static void update_dash(u32 held, u32 hit) {
     pl.dash_buffer--;
     if (pl.dash || !pl.grounded || pl.mana < DASH_MANA || !pad_yaw(pl.dash_keys, &pl.dash_yaw)) return;
     pl.dash = 1; pl.mana -= DASH_MANA;
-    pl.dash_buffer = pl.cast = pl.aim = pl.land = 0;
+    pl.dash_buffer = pl.cast = pl.swing = pl.aim = pl.land = 0;
 }
 
 static void start_area(void) {
@@ -331,9 +399,10 @@ static void start_area(void) {
     for (int i = 0; i < MAX_SHOTS; i++) shots[i].life = shots[i].boom = 0;
     pl.x = start_x << 8; pl.z = start_z << 8;
     pl.grounded = 1; pl.support = -1; pl.health = MAX_HEALTH; pl.mana = MAX_MANA;
-    ammo = weapon->clip; reload = cooldown = trigger = 0;
+    ammo = weapon->clip; reload = cooldown = trigger = idle = 0;
     cam.yaw = 0; cam_base = cam_side = turn_vel = 0; flip = chord = turn_ticks = 0;
-    lock = bar_foe = -1; lock_seen = lock_pool = sel_ticks = bar_ticks = 0;
+    lock = -1; lock_seen = lock_pool = sel_ticks = 0;
+    for (int i = 0; i < MAX_BB; i++) bar_ticks[i] = 0;
     foes_init();
 }
 
@@ -403,20 +472,8 @@ static void update(u32 held, u32 hit) {
     fall();
     if (pl.land) pl.land--;
 
-    /* weapon: standing shots have a wind-up that is hidden inside the cooldown */
-    if (cooldown) cooldown--;
-    if (reload && !--reload) ammo = weapon->clip;
-    if (hit & KEY_A) trigger = 10;
-    int ready = (trigger || held & KEY_A) && ammo && !pl.dash && !(pl.cast && pl.cast < CAST_RELEASE);
-    int still = !pl.moving && pl.grounded;
-    if (trigger) trigger--;
-    if (pl.cast) {
-        if (++pl.cast == CAST_RELEASE && ammo) fire();
-        if (pl.cast > CAST_LENGTH || (pl.cast > CAST_RELEASE && !still)) pl.cast = 0;
-    }
-    if (ready && still && cooldown < CAST_RELEASE) { pl.cast = 1; trigger = 0; }
-    else if (ready && !still && !cooldown) { fire(); pl.cast = 0; trigger = 0; }
-    if (bar_ticks) bar_ticks--;
+    update_weapon(held, hit);
+    for (int i = 0; i < num_spawns; i++) if (bar_ticks[i]) bar_ticks[i]--;
     if (pl.hurt) pl.hurt--;
     foes_update(pl.x >> 8, pl.y >> 8, pl.z >> 8);
     update_shots();
@@ -437,6 +494,7 @@ static int player_frame(void) {
     static u8 last = 255; static u32 start;
     int state, f, dir = ((u16)(pl.facing - cam.yaw + 0x1000)) >> 13;
     if (pl.dash && !pl.dead) return SPR_DASH + dir * 9 + 2 + (pl.dash - 1) * 6 / DASH_TICKS;
+    if (pl.swing && !pl.dead) return SPR_ATTACK + dir * 10 + 1 + pl.swing * 8 / (SWING_LENGTH + 1);
     if (pl.hurt || pl.dead) {
         f = pl.dead ? 3 : (HURT_TICKS - pl.hurt) * 7 / HURT_TICKS;
         return SPR_HURT + dir * 7 + (f > 6 ? 6 : f);
@@ -526,29 +584,46 @@ static void combat_hud(void) {
     if (who >= 0 && project(&cam, enemies[who].x, enemies[who].y + U(1.9), enemies[who].z, &nx, &ny))
         put_obj(12, nx - 8, ny - 14, 16, 16, 0, 1, OBJ_NOTICE, 0, 0);
     else put_obj(12, 240, 0, 16, 16, 0, 1, 0, 0, 0);
-    static s16 shown_reload = -1, shown_health = -1;
-    int bank = reload ? 2 : 0;                     /* red digits while reloading */
-    put_obj(7, 194, 142, 16, 16, 0, 1, OBJ_AMMO, 0, 0);
-    put_obj(8, 212, 142, 16, 16, 0, 1, OBJ_DIGIT0 + ammo / 10 * 4, 0, bank);
+    static s16 shown_reload = -1, shown_health[4] = { -1, -1, -1, -1 };
+    int bank = reload && !ammo ? 2 : 0;                     /* red digits while reloading */
+    put_obj(7, weapon->clip > 9 ? 194 : 204, 142, 16, 16, 0, 1, OBJ_ICON0 + (weapon - weapons) * 4, 0, 0);
+    put_obj(8, weapon->clip > 9 ? 212 : 240, 142, 16, 16, 0, 1, OBJ_DIGIT0 + ammo / 10 * 4, 0, bank);
     put_obj(9, 222, 142, 16, 16, 0, 1, OBJ_DIGIT0 + ammo % 10 * 4, 0, bank);
     put_obj(10, reload ? 203 : 240, 135, 32, 8, 1, 1, OBJ_BAR_AMMO, 0, 0);
     int fill = reload ? (weapon->reload - reload) * 30 / weapon->reload : 0;
     if (fill != shown_reload) gauge(OBJ_BAR_AMMO, shown_reload = fill, 9);
 
-    /* health bar over the target, or over whatever was hit last */
-    int f = lock >= 0 ? lock : bar_ticks ? bar_foe : -1, sx, sy;
-    if (f >= 0 && project(&cam, enemies[f].x, enemies[f].y + U(1.75), enemies[f].z, &sx, &sy)) {
-        put_obj(11, sx - 16, sy - 6, 32, 8, 1, 1, OBJ_BAR_FOE, 0, 0);
-        fill = (foes[f].health * 30 + FOE_HEALTH - 1) / FOE_HEALTH;
-        if (fill != shown_health) gauge(OBJ_BAR_FOE, shown_health = fill, 14);
-    } else put_obj(11, 240, 0, 32, 8, 1, 1, 0, 0, 0);
+    /* health bars over the target and whatever was hit lately, up to four */
+    int n = 0;
+    for (int k = -1; k < num_spawns && n < 4; k++) {
+        int f = k < 0 ? lock : k, sx, sy;
+        if (f < 0 || (k >= 0 && (k == lock || !bar_ticks[k]))) continue;
+        if (!project(&cam, enemies[f].x, enemies[f].y + U(1.75), enemies[f].z, &sx, &sy)) continue;
+        put_obj(n ? 23 + n : 11, sx - 16, sy - 6, 32, 8, 1, 1, OBJ_BAR_FOE + n * 4, 0, 0);
+        fill = (foes[f].health * 30 + foe_max(f) - 1) / foe_max(f);
+        if (fill != shown_health[n]) gauge(OBJ_BAR_FOE + n * 4, shown_health[n] = fill, 14);
+        n++;
+    }
+    for (; n < 4; n++) put_obj(n ? 23 + n : 11, 240, 0, 32, 8, 1, 1, 0, 0, 0);
+}
+
+/* Radial menu, shown while paused: up, right, down, left. Slots without a weapon are dim. */
+static void weapon_menu(void) {
+    static const s8 at[4][2] = { { 0, -34 }, { 34, 0 }, { 0, 34 }, { -34, 0 } };
+    int off = paused ? 0 : 240;
+    for (int i = 0; i < 3; i++) put_obj(13 + i, off + 72 + i * 32, 130, 32, 16, 1, 2, OBJ_NAME0 + menu_pick * 24 + i * 8, 0, 0);
+    for (int i = 0; i < 4; i++) {
+        int x = off + 120 + at[i][0], y = 72 + at[i][1], have = i < NUM_WEAPONS;
+        put_obj(16 + i, have ? x - 7 : 240, y - 7, 16, 16, 0, 1, OBJ_ICON0 + i * 4, 0, 0);
+        put_obj(20 + i, x - 16, y - 16, 32, 32, 0, 2, i == menu_pick ? OBJ_SLOT_ON : OBJ_SLOT, 0, have ? 0 : 1);
+    }
 }
 
 static void hud(void) {
     reticle();
     combat_hud();
     put_obj(0, 0, 0, 64, 32, 1, 3, OBJ_HUD, 0, 0);
-    put_obj(1, paused ? 88 : 240, 64, 64, 32, 1, 3, OBJ_PAUSED, 0, 0);
+    weapon_menu();
     static const u8 pos[4][2] = { { 12, 4 }, { 85, 0 }, { 140, 6 }, { 214, 1 } };
     for (int i = 0; i < 4; i++) {                  /* clouds sit behind the landscape */
         s32 a = (s16)((pos[i][0] << 8) - cam.yaw);
@@ -564,8 +639,32 @@ static void set_paused(int p) {
     for (int i = 0; i < OBJ_PAL_LEN; i++) OBJ_PAL[16 + i] = p ? (obj_pal[i] >> 1) & 0x3def : obj_pal[i];
 }
 
+/* The hammer sweeps left to right around her, leaving sparks behind. */
+static s32 sweep(int t) {
+    t -= 4;
+    return (t < 0 ? 0 : t > 8 ? 8 : t) * 0xE00 - 0x3800;
+}
+static int hammer_draw(Billboard *out) {
+    if (!pl.swing || pl.swing > 16) return 0;
+    int n = 0, sx, sy, hx, hy;
+    for (int i = 0; i < 4; i++) {
+        int t = pl.swing - i * 2;
+        if (i && (t < 4 || t > 12)) continue;
+        u16 a = pl.facing + sweep(t);
+        s32 r = U(1.7);
+        Billboard *b = &out[n++];
+        *b = (Billboard){ (pl.x >> 8) + (r * isin(a) >> 14), (pl.y >> 8) + U(1.1), (pl.z >> 8) + (r * icos(a) >> 14), 0,
+                          SPR_SPARK + i - 1, U(.2), U(.4), 256, -1, 0, 0 };
+        if (i) continue;
+        b->frame = SPR_HAMMER;
+        if (project(&cam, b->x, b->y, b->z, &sx, &sy) && project(&cam, pl.x >> 8, (pl.y >> 8) + U(.8), pl.z >> 8, &hx, &hy))
+            b->frame += (u16)(bearing(sx - hx, hy - sy) + 0x800) >> 12;
+    }
+    return n;
+}
+
 static void draw(void) {
-    static Billboard bb[MAX_BB + 1 + MAX_SHOTS + 6];
+    static Billboard bb[MAX_BB + 1 + MAX_SHOTS + 6 + 4];
     int n = 0;
     cam.x = (pl.x >> 8) - ((CAM_DIST * isin(cam.yaw) - cam_side * icos(cam.yaw)) >> 14);
     cam.z = (pl.z >> 8) - ((CAM_DIST * icos(cam.yaw) + cam_side * isin(cam.yaw)) >> 14);
@@ -582,9 +681,11 @@ static void draw(void) {
         const Shot *s = &shots[i];
         if (!s->life && !s->boom) continue;
         int dir = ((u16)(s->yaw - cam.yaw + 0x1000)) >> 13, f;
-        f = s->boom ? SPR_IMPACT + (s->boom * 18 / 60) % 12 : SPR_COMET + dir * 8 + (s->life * 18 / 60) % 8;
-        bb[n++] = (Billboard){ s->x >> 8, s->y >> 8, s->z >> 8, 0, f, U(.2), U(.4), s->boom ? 150 : 256, -1, 0, 0 };
+        f = s->boom && !s->damage ? SPR_POP + s->boom * 4 / POP_TICKS : s->boom ? SPR_IMPACT + (s->boom * 18 / 60) % 12 : SPR_COMET + dir * 8 + (s->life * 18 / 60) % 8;
+        s32 front = s->boom ? U(.3) : 0;           /* bursts show in front of what was hit */
+        bb[n++] = (Billboard){ (s->x >> 8) - (front * isin(cam.yaw) >> 14), s->y >> 8, (s->z >> 8) - (front * icos(cam.yaw) >> 14), 0, f, U(.2), U(.4), s->boom && s->damage ? 150 : 256, -1, 0, 0 };
     }
+    n += hammer_draw(bb + n);
     n += knives_draw(bb + n);
     while (flip_ready) ;                           /* previous frame not on screen yet */
     hud();
@@ -616,14 +717,23 @@ int main(void) {
     DISPSTAT = 1 << 3; IE = 1; IME = 1;
     draw();
 
-    u32 seen = vblanks, prev = 0, pressed = 0;
+    u32 seen = vblanks, prev = 0, pressed = 0, mute = 0;
     for (;;) {
         u32 now;
         while ((now = vblanks) - seen < 2) ;          /* steady 30 fps; logic still steps at 60 Hz */
         int steps = now - seen; seen = now;
         if (steps > 4) steps = 4;
         u32 held = ~KEYINPUT & 0x3ff; pressed = (held | keys_seen) & ~prev; keys_seen = 0; prev = held;
-        if (pressed & KEY_START) { set_paused(!paused); draw(); }
+        if (paused) {
+            static const u16 dirs[] = { KEY_UP, KEY_RIGHT, KEY_DOWN, KEY_LEFT };
+            for (int i = 0; i < NUM_WEAPONS; i++) if (pressed & dirs[i]) menu_pick = i;
+            if (pressed & (KEY_START | KEY_A | KEY_B)) {
+                if (!(pressed & KEY_B)) switch_weapon(menu_pick);          /* B backs out */
+                set_paused(0);
+                mute = KEY_A | KEY_B; pressed = 0;                         /* until let go */
+            } else if (pressed) draw();
+        } else if (pressed & KEY_START) { menu_pick = weapon - weapons; set_paused(1); draw(); }
+        mute &= held; held &= ~mute;
         if (!paused) {
             for (int i = 0; i < steps; i++) { update(held, pressed); pressed = 0; }
             draw();
@@ -633,6 +743,8 @@ int main(void) {
         dbg.ammo = ammo; dbg.reload = reload; dbg.health = foes[0].health;
         dbg.hp = pl.health; dbg.foe_state = foes[0].state; dbg.foe_x = foes[0].x; dbg.foe_z = foes[0].z; dbg.knives = knives_flying();
         dbg.mana = pl.mana; dbg.dash = pl.dash;
+        dbg.weapon = weapon - weapons; dbg.pick = menu_pick; dbg.swing = pl.swing;
+        dbg.h1 = foes[1].health; dbg.h2 = foes[2].health; dbg.h3 = foes[3].health;
         dbg.shots = 0;
         for (int i = 0; i < MAX_SHOTS; i++) dbg.shots += shots[i].life != 0;
     }

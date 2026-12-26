@@ -112,9 +112,83 @@ for i in range(8):
     im[edge] = (*KNIFE[0], 255)
     add(im, {c: snap(c) for c in KNIFE}, kb, 10, 10)
 
+def shade(size, colour_at, colours, base):
+    """Draw a small sprite from a function (x, y) -> colour number or None, outlined in colour 0."""
+    im = np.zeros((size, size, 4), np.uint8); mid = (size - 1) / 2
+    for y in range(size):
+        for x in range(size):
+            k = colour_at(x - mid, y - mid)
+            if k is not None: im[y, x] = (*colours[k], 255)
+    m = np.pad(im[..., 3] > 0, 1)
+    edge = (np.roll(m, 1, 0) | np.roll(m, -1, 0) | np.roll(m, 1, 1) | np.roll(m, -1, 1))[1:-1, 1:-1] & (im[..., 3] == 0)
+    im[edge] = (*colours[0], 255)
+    add(im, {c: snap(c) for c in colours}, base, size // 2, size // 2)
+
+# Star Hammer (original art): origin at the star, handle towards the player; 16 angles, 0 = pointing up the screen
+HAMMER = [rgb(h) for h in ("201820", "ffd23c", "fff6b0", "d88a1c", "8a4a28", "b87038", "8452fa")]
+hb = alloc(101, [snap(c) for c in HAMMER])
+def star(u, v, r):
+    """Is (u, v) inside a five-pointed star of radius r with one point along +u?"""
+    d, a = math.hypot(u, v), abs((math.atan2(v, u) + math.pi / 5) % (math.tau / 5) - math.pi / 5)
+    inner = r * .52
+    # straight edge from the tip (r at angle 0) to the notch (inner at angle 36 degrees)
+    ix, iy = inner * math.cos(math.pi / 5), inner * math.sin(math.pi / 5)
+    px, py = d * math.cos(a), d * math.sin(a)
+    return (r - px) * iy - (r - ix) * py >= 0
+def hammer(a, r, handle):
+    s, c = math.sin(a), -math.cos(a)
+    def at(x, y):
+        u, v = x * s + y * c, y * s - x * c
+        if math.hypot(x, y) < r * .24: return 6
+        if star(u, v, r): return 2 if star(u + 1.2, v + 1.6 * (1 if s >= 0 else -1), r * .72) else 3 if (v > r * .3) == (s >= 0) and abs(v) > r * .3 else 1
+        if -handle < u < 0 and abs(v) < 1.7: return 6 if u < -handle + 3 else 5 if v < 0 else 4
+    return at
+defs.append(("SPR_HAMMER", len(frames)))
+for i in range(16): shade(60, hammer(i * math.tau / 16, 13.5, 28), HAMMER, hb)
+defs.append(("SPR_SPARK", len(frames)))
+for r in (7, 5, 3):
+    im = np.zeros((16, 16, 4), np.uint8)
+    for y in range(16):
+        for x in range(16):
+            dx, dy = abs(x - 7), abs(y - 7)
+            if dx * dy * 3 + dx + dy <= r: im[y, x] = (*rgb("fff6b0" if dx + dy < r * .6 else "ff89bd"), 255)
+    add(im, fxmap, fb, 7, 7)
+
+# where the hammer lands: a star that pops, opens into a ring of points and fades
+defs.append(("SPR_POP", len(frames)))
+for r, hole in ((7, 0), (11, 3), (13, 8), (14, 11.5)):
+    im = np.zeros((32, 32, 4), np.uint8)
+    for y in range(32):
+        for x in range(32):
+            u, v = y - 15.5, x - 15.5
+            if star(-u, v, r) and not (hole and star(-u, v, hole)):
+                im[y, x] = (*rgb("fff6b0" if star(-u, v, (r + hole) / 2) else "ff89bd" if star(-u, v, r - 1) else "8452fa"), 255)
+    add(im, fxmap, fb, 16, 16)
+
+# training dummy: the gnome carved out of wood, on a stand (edited from the same icon)
+im = load(low, "PNG/Transperent/Icon44.png")
+WOOD = [rgb(h) for h in ("2a1810", "5a3418", "80502a", "a8723c", "cc9858", "e8c084")]
+m = im[..., 3] > 0; lum = im[..., :3] @ np.array([.3, .59, .11])
+lo, hi = np.percentile(lum[m], (4, 96))
+wood = np.zeros((36, 32, 4), np.uint8)
+for y, x in zip(*np.where(m)):
+    k = 1 + min(4, max(0, int((lum[y, x] - lo) / (hi - lo) * 5)))
+    if lum[y, x] < lo + 6: k = 0
+    elif k > 1 and (x * 7 + int(2.2 * math.sin(y * .55))) % 5 == 0: k -= 1      # grain
+    wood[y, x] = (*WOOD[k], 255)
+foot = int(np.where(m.any(1))[0].max())
+for y, x0, x1, k in ((foot + 1, 6, 26, 4), (foot + 2, 5, 27, 3), (foot + 3, 5, 27, 0)):      # round base
+    wood[y, x0:x1] = (*WOOD[k], 255); wood[y, [x0, x1 - 1]] = (*WOOD[0], 255)
+defs.append(("SPR_DUMMY", len(frames)))
+add(wood, {c: snap(c) for c in WOOD}, alloc(112, [snap(c) for c in WOOD]), 16, foot + 4)
+
 # ---- hardware sprites: HUD, labels, clouds (original art, 4bpp)
 FONT = {"A": "01110 10001 10001 11111 10001 10001 10001", "D": "11110 10001 10001 10001 10001 10001 11110",
         "E": "11111 10000 10000 11110 10000 10000 11111", "P": "11110 10001 10001 11110 10000 10000 10000",
+        "C": "01111 10000 10000 10000 10000 10000 01111", "G": "01111 10000 10000 10011 10001 10001 01111",
+        "H": "10001 10001 10001 11111 10001 10001 10001", "I": "11111 00100 00100 00100 00100 00100 11111",
+        "L": "10000 10000 10000 10000 10000 10000 11111", "M": "10001 11011 10101 10101 10001 10001 10001",
+        "R": "11110 10001 10001 11110 10100 10010 10001", "T": "11111 00100 00100 00100 00100 00100 00100", " ": "0 0 0 0 0 0 0",
         "S": "01111 10000 10000 01110 00001 00001 11110", "U": "10001 10001 10001 10001 10001 10001 01110"}
 
 def text(s, w, h):
@@ -176,16 +250,37 @@ def ammo_icon():
             if d < 5.6: a[y, x] = 12 if d > 4.2 else 13 if d > 2.8 else 11
     return outline(a)
 
+def hammer_icon():
+    at = hammer(math.pi / 4, 6, 9)
+    a = np.zeros((16, 16), np.uint8)
+    for y in range(16):
+        for x in range(16):
+            k = at(x - 9, y - 6)
+            if k is not None: a[y, x] = {1: 9, 2: 11, 3: 9, 4: 10, 5: 10, 6: 12}[k]
+    return outline(a)
+
+def slot(on):
+    """Weapon menu slot: a dark disc with a ring, bright when chosen."""
+    a = np.zeros((32, 32), np.uint8)
+    for y in range(32):
+        for x in range(32):
+            d = math.hypot(x - 15.5, y - 15.5)
+            if d < 15.6: a[y, x] = 1 if d > 14.4 else (11 if d > 13.2 else 9) if on and d > 11.6 else 8 if not on and d > 12.8 else 1 if d > 10.9 else 15
+    return a
+
+def label(s):
+    """96 x 16 text as three 32 x 16 pieces, one above the other."""
+    return text(s, 96, 16).reshape(16, 3, 32).transpose(1, 0, 2).reshape(48, 32)
+
 def notice():
     a = np.zeros((16, 16), np.uint8)
     a[1:9, 6:9] = 9; a[1:9, 6] = 11; a[8, 6:9] = 0; a[7, 6] = 0; a[7, 8] = 0
     a[10:13, 6:9] = 9
     return outline(a)
 
-oam = [("HUD", hud), ("PAUSED", text("PAUSED", 64, 32)), ("RETICLE", reticle()), ("NOTICE", notice()), ("AMMO", ammo_icon()),
+oam = [("HUD", hud), ("SLOT", slot(False)), ("SLOT_ON", slot(True)), ("NAME0", label("MAGIC MISSILE")), ("NAME1", label("STAR HAMMER")), ("RETICLE", reticle()), ("NOTICE", notice()), ("ICON0", ammo_icon()), ("ICON1", hammer_icon()),
        *[(f"DIGIT{n}", digit(n)) for n in range(10)],
-       ("BAR_AMMO", np.zeros((8, 32), np.uint8)), ("BAR_FOE", np.zeros((8, 32), np.uint8)),   # filled in by the game
-      
+       ("BAR_AMMO", np.zeros((8, 32), np.uint8)), ("BAR_FOE", np.zeros((32, 32), np.uint8)),   # filled in by the game; four enemy bars
        ("CLOUD0", cloud([(2, 18, 58, 5), (8, 14, 44, 5), (16, 10, 28, 5), (24, 7, 14, 4)])),
        ("CLOUD1", cloud([(12, 18, 38, 4), (18, 15, 22, 4), (24, 12, 12, 4)]))]
 objpal = [snap(rgb(h)) for h in "000000 101018 fff4dc 5cd652 a4f47c 2890f0 78c8ff f4f4ff c8dcfc ff9c20 f05818 fff0a0 8452fa ff89bd e83848 383848".split()]

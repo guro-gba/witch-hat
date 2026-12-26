@@ -36,7 +36,11 @@ const PathSeg paths[] = {
 const int num_paths = sizeof paths / sizeof *paths;
 #define E(x,z,k) {U(x),U(z),k}
 const EnemySpawn spawns[] = {
-    E(4, 7, 1),
+    E(4, 7, KIND_GNOME),
+#ifndef PASSIVE
+    /* training dummies, close enough together for one swing */
+    E(-14.3, -20.4, KIND_DUMMY), E(-13, -21, KIND_DUMMY), E(-11.7, -20.4, KIND_DUMMY),
+#endif
 #ifdef MANY_ENEMIES      /* only for the lock-on cycling test: see `make test` */
     E(-3.5, 4.5, 0), E(-3, 14, 0), E(11.7, 15, 1), E(-13.5, 13, 0),
     E(16, 6, 0), E(-8, -5, 1), E(-3, -12, 0), E(9, -9, 1), E(4, 23, 1),

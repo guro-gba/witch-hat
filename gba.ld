@@ -10,6 +10,7 @@ SECTIONS {
     __iwram_start = .;
     *(.iwram .iwram.*)
     *render.o(.text .text.*)
+    *world.o(.text .text.*)
     . = ALIGN(4);
     *(.data .data.*)
     . = ALIGN(4);

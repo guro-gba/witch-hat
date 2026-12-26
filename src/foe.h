@@ -22,6 +22,7 @@ typedef struct {
 extern Foe foes[MAX_BB];
 extern Billboard enemies[MAX_BB];
 
+static inline int foe_max(int i) { return spawns[i].kind == KIND_DUMMY ? DUMMY_HEALTH : FOE_HEALTH; }
 void foes_init(void);
 void foes_update(s32 px, s32 py, s32 pz);          /* player's feet, Q8 */
 void foe_hurt(int i, int damage);

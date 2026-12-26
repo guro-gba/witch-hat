@@ -1,4 +1,5 @@
-/* Collision, line of sight and small maths helpers shared by the player and enemies. */
+/* Collision, line of sight and small maths helpers shared by the player and enemies.
+   Runs from fast RAM, like the renderer: enemies use these many times a tick. */
 #include "game.h"
 
 /* Cliffs collide at their full base so there are no gaps to slip into where two meet. */

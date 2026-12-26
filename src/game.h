@@ -31,6 +31,7 @@ typedef struct { s16 x0, z0, x1, z1, w; } PathSeg;
 extern const PathSeg paths[];
 extern const int num_paths;
 typedef struct { s16 x, z; u8 kind; } EnemySpawn;
+enum { KIND_MUSHROOM, KIND_GNOME, KIND_DUMMY };   /* dummies stand still and never attack */
 extern const EnemySpawn spawns[];
 extern const int num_spawns;
 
@@ -42,6 +43,7 @@ extern const int num_spawns;
 #define HALF U(0.35)              /* half width and height of anyone who walks */
 #define TALL U(1.6)
 #define FOE_HEALTH 24
+#define DUMMY_HEALTH 48
 extern const s32 start_x, start_z;  /* where the player begins */
 extern const u8 foes_passive;     /* test builds: enemies stand still */
 
